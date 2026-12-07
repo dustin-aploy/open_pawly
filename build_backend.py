@@ -33,7 +33,17 @@ def _metadata_text() -> str:
         "Metadata-Version: 2.1",
         f"Name: {PROJECT_NAME}",
         f"Version: {VERSION}",
-        "Summary: Lightweight reference implementation of the Aploy Pawly execution-boundary controller.",
+        "Summary: Open Pawly SDK & CLI — zero-upload local Skill Registry, AWM routing, and execution-boundary controller.",
+        "Home-page: https://developer.aploy.ai/skills",
+        "Author: Aploy Pawly Contributors",
+        "Project-URL: Homepage, https://developer.aploy.ai/skills",
+        "Project-URL: Repository, https://github.com/dustin-aploy/open_pawly",
+        "Project-URL: Issues, https://github.com/dustin-aploy/open_pawly/issues",
+        "Classifier: Development Status :: 4 - Beta",
+        "Classifier: Intended Audience :: Developers",
+        "Classifier: License :: OSI Approved :: Apache Software License",
+        "Classifier: Programming Language :: Python :: 3",
+        "Classifier: Programming Language :: Python :: 3 :: Only",
         "Requires-Python: >=3.10",
         "License: Apache-2.0",
         "Description-Content-Type: text/markdown",
@@ -65,9 +75,12 @@ def _record_line(path: str, content: bytes) -> tuple[str, str, str]:
 
 def _package_files() -> list[tuple[str, bytes]]:
     files: list[tuple[str, bytes]] = []
-    for root, _, names in os.walk(SRC, followlinks=True):
+    for root, dirs, names in os.walk(SRC, followlinks=True):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__" and not d.endswith(".egg-info"))
         root_path = Path(root)
         for name in sorted(names):
+            if name.endswith((".pyc", ".pyo")) or name == ".DS_Store":
+                continue
             path = root_path / name
             rel = path.relative_to(SRC).as_posix()
             files.append((rel, path.read_bytes()))
@@ -142,6 +155,15 @@ def build_wheel(wheel_directory: str, config_settings=None, metadata_directory=N
     return _write_wheel(wheel_directory, editable=False)
 
 
+def _sdist_filter(tarinfo: tarfile.TarInfo) -> tarfile.TarInfo | None:
+    parts = Path(tarinfo.name).parts
+    if any(p == "__pycache__" or p.endswith(".egg-info") or p == ".pytest_cache" for p in parts):
+        return None
+    if tarinfo.name.endswith((".pyc", ".pyo", ".DS_Store")):
+        return None
+    return tarinfo
+
+
 def build_sdist(sdist_directory: str, config_settings=None) -> str:
     sdist_path = Path(sdist_directory) / SDIST_NAME
     prefix = f"{DIST_NAME}-{VERSION}"
@@ -154,7 +176,7 @@ def build_sdist(sdist_directory: str, config_settings=None) -> str:
         for item in included_roots:
             path = ROOT / item
             if path.exists():
-                tf.add(path, arcname=f"{prefix}/{item}")
+                tf.add(path, arcname=f"{prefix}/{item}", filter=_sdist_filter)
     return SDIST_NAME
 
 

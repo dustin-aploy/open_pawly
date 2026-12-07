@@ -1,5 +1,12 @@
 """Aploy Pawly execution-boundary controller package."""
 
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
+
+try:
+    __version__ = _pkg_version("pawly")
+except PackageNotFoundError:  # pragma: no cover - source checkout fallback
+    __version__ = "0.2.0"
+
 from .adapters import (
     ClaudeSkillInvocation,
     ClaudeSkillsPawAdapter,
@@ -72,6 +79,8 @@ from .backends import (
 from .decision_engine import ActionCandidate, ActionDecision, DecisionEngine
 from .gateway import ExecutionGateway, GatewayProtocol, wrap_execute_fn, wrap_executor, wrap_framework_adapter
 from .goal import GoalExecutionResult, Pawly
+from .managed_access import ManagedAccessClient, ManagedAccessError
+from .skill_runtime import SkillRuntimeClient
 from .loader.yaml_loader import load_yaml_file
 from .pawprint_loader import (
     PROTECTED_SKILL_WARNING,
@@ -91,10 +100,12 @@ from .protected_oss import ProtectedAuditRedactingSink, detect_extraction_attemp
 from .runtime import PawlyRuntime
 from .runtime_result import RuntimeDecisionResult
 from .skill_registry import MissingSkillRegistryError, SkillRegistry
+from .local_registry import LocalRegistry, LocalSkillParam, LocalSkillRecord, skill
 from .services import AuditService, CloudConnection, PolicyService, SkillService
 from .contracts import Action, Decision, DecisionState, Intent, IntentSource, PolicyScore
 
 __all__ = [
+    "__version__",
     "AdvancedRiskProviderStub",
     "Action",
     "ApprovalBackend",
@@ -139,7 +150,10 @@ __all__ = [
     "LangGraphPawAdapter",
     "LocalApprovalBackend",
     "LocalAuditSink",
+    "LocalRegistry",
     "LocalRiskProvider",
+    "LocalSkillParam",
+    "LocalSkillRecord",
     "MissingSkillRegistryError",
     "OpenClawActionContext",
     "OpenClawPawAdapter",
@@ -153,6 +167,9 @@ __all__ = [
     "Policy",
     "PolicyScore",
     "PawlyRuntime",
+    "ManagedAccessClient",
+    "ManagedAccessError",
+    "SkillRuntimeClient",
     "Pawly",
     "PolicyService",
     "ProtectedAuditRedactingSink",
@@ -191,6 +208,7 @@ __all__ = [
     "resolve_reviewer_backend",
     "run",
     "run_actions",
+    "skill",
     "redact_audit_event",
     "score_source",
     "tag_scores",

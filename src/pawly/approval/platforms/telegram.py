@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
+from urllib import request as urllib_request
 
-import httpx
+try:
+    import httpx
+except ImportError:  # pragma: no cover - stdlib fallback when httpx is not installed
+    httpx = None  # type: ignore[assignment]
 
 from .base import ApprovalNotificationMessage, NotificationDeliveryResult
 
@@ -48,9 +53,20 @@ class TelegramApprovalNotificationPlatform:
             "disable_web_page_preview": True,
         }
         try:
-            response = httpx.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload, timeout=30)
-            response.raise_for_status()
-            data = response.json()
+            url = f"https://api.telegram.org/bot{token}/sendMessage"
+            if httpx is not None:
+                response = httpx.post(url, json=payload, timeout=30)
+                response.raise_for_status()
+                data = response.json()
+            else:
+                req = urllib_request.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib_request.urlopen(req, timeout=30) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
         except Exception as exc:  # noqa: BLE001 - surface provider failure to caller
             return NotificationDeliveryResult(channel=self.channel, ok=False, detail=str(exc))
         if not data.get("ok"):

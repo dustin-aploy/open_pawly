@@ -2,11 +2,41 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
+from urllib import request as urllib_request
 
-import httpx
+try:
+    import httpx
+except ImportError:  # pragma: no cover - stdlib fallback when httpx is not installed
+    httpx = None  # type: ignore[assignment]
 
 from .base import ApprovalNotificationMessage, NotificationDeliveryResult
+
+
+def _post_json(url: str, payload: dict[str, Any], *, headers: dict[str, str] | None = None, timeout: int = 30) -> dict[str, Any]:
+    if httpx is not None:
+        response = httpx.post(url, headers=headers, json=payload, timeout=timeout)
+        response.raise_for_status()
+        try:
+            return response.json()
+        except Exception:
+            return {"ok": True}
+    req_headers = {"Content-Type": "application/json", **(headers or {})}
+    req = urllib_request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=req_headers,
+        method="POST",
+    )
+    with urllib_request.urlopen(req, timeout=timeout) as resp:
+        body = resp.read().decode("utf-8", errors="ignore").strip()
+        if not body:
+            return {"ok": True}
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError:
+            return {"ok": True, "raw": body}
 
 
 class SlackApprovalNotificationPlatform:
@@ -66,12 +96,11 @@ class SlackApprovalNotificationPlatform:
 
         try:
             if webhook_url:
-                response = httpx.post(
+                _post_json(
                     webhook_url,
-                    json={"text": message.body(), "blocks": blocks},
+                    {"text": message.body(), "blocks": blocks},
                     timeout=30,
                 )
-                response.raise_for_status()
                 return NotificationDeliveryResult(
                     channel=self.channel,
                     ok=True,
@@ -84,14 +113,12 @@ class SlackApprovalNotificationPlatform:
                     ok=False,
                     detail="slack_webhook_or_bot_credentials_required",
                 )
-            response = httpx.post(
+            data = _post_json(
                 "https://slack.com/api/chat.postMessage",
+                {"channel": channel, "text": message.body(), "blocks": blocks},
                 headers={"Authorization": f"Bearer {bot_token}"},
-                json={"channel": channel, "text": message.body(), "blocks": blocks},
                 timeout=30,
             )
-            response.raise_for_status()
-            data = response.json()
         except Exception as exc:  # noqa: BLE001
             return NotificationDeliveryResult(channel=self.channel, ok=False, detail=str(exc))
         if not data.get("ok"):

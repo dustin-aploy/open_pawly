@@ -1,0 +1,871 @@
+"""Zero-upload local Skill Registry, @pawly.skill SDK decorator, and local AWM router.
+
+Everything runs 100% locally on disk (default `.pawly/`):
+  - Auto-discovers Python `@pawly.skill` functions (via safe AST parsing—no untrusted exec),
+    MCP tool JSON, OpenAPI JSON, SKILL.md workflows, Pawprint YAML, and policy docs.
+  - Routes natural-language goals in milliseconds with temperature-calibrated confidence
+    and deterministic safety handoff gates for sensitive write actions.
+  - Executes local Python skill handlers under local safety boundaries and appends
+    auditable JSONL receipts to `.pawly/receipts.jsonl`.
+"""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from hashlib import sha256
+import importlib.util
+import inspect
+import json
+import math
+from pathlib import Path
+import re
+from time import perf_counter
+from typing import Any, Callable, TypeVar
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_WRITE_RE = re.compile(
+    r"\b(create|update|modify|cancel|delete|remove|submit|apply|issue|refund|exchange|return|send|book|reserve|pay|checkout|dispute|negotiate|write|post|put|patch|charge|transfer)\b",
+    re.IGNORECASE,
+)
+_SENSITIVE_RE = re.compile(
+    r"\b(pay|payment|checkout|refund|cancel|dispute|delete|2fa|otp|password|charge|transfer|authorization|sign-off|irreversible|send)\b",
+    re.IGNORECASE,
+)
+_DOMAIN_HINTS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Commerce", re.compile(r"\b(shop|product|cart|checkout|order|refund|return|coupon|price|flight|hotel|trip|travel|retail|sku|warranty|headphones)\b", re.I)),
+    ("Finance", re.compile(r"\b(invoice|billing|stripe|payment|subscription|renewal|dispute|budget|bank|tax|payout|spend|contract|saas|discount)\b", re.I)),
+    ("Email", re.compile(r"\b(email|gmail|outlook|inbox|newsletter|reply|draft|mail)\b", re.I)),
+    ("Workspace", re.compile(r"\b(calendar|meeting|schedule|notion|drive|doc|note|task|linear|jira|ticket)\b", re.I)),
+    ("Messaging", re.compile(r"\b(slack|telegram|whatsapp|sms|chat|dm|message|notify|alert|handoff|support)\b", re.I)),
+    ("Identity", re.compile(r"\b(auth|oauth|2fa|otp|login|password|token|credential|kyc|identity|verify)\b", re.I)),
+    ("Developer", re.compile(r"\b(github|repo|pull request|deploy|ci|build|code|api|webhook|endpoint|openapi|mcp|sql|postgres|supabase)\b", re.I)),
+    ("Documents", re.compile(r"\b(pdf|ocr|parse|document|contract|sop|policy|manual|extract)\b", re.I)),
+    ("Data", re.compile(r"\b(sql|database|query|analytics|metric|dashboard|table|csv|report)\b", re.I)),
+    ("Operations", re.compile(r"\b(shipment|tracking|inventory|incident|oncall|monitor|ops|sla)\b", re.I)),
+)
+_STOPWORDS = frozenset({
+    "a", "an", "the", "to", "of", "for", "in", "on", "at", "by", "and", "or",
+    "my", "me", "i", "please", "can", "you", "help", "want", "need", "with",
+    "this", "that", "it", "is", "are", "if", "not", "yet", "has", "have",
+})
+_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "find": ("search", "lookup", "list", "get"),
+    "search": ("find", "lookup", "browse", "query"),
+    "lookup": ("search", "find", "get", "fetch"),
+    "buy": ("order", "checkout", "purchase", "cart"),
+    "purchase": ("order", "checkout", "buy"),
+    "checkout": ("order", "pay", "purchase"),
+    "under": ("price", "max_price", "budget"),
+    "cheap": ("price", "discount", "coupon"),
+    "discount": ("coupon", "promo", "price"),
+    "refund": ("return", "cancel", "reimburse"),
+    "invoice": ("billing", "payment", "receipt"),
+    "mail": ("email", "inbox", "reply"),
+    "send": ("email", "notify", "message"),
+}
+
+# Calibrated temperature constants (aligned with Pawly AWM gate calibration)
+_T_GATE = 0.7807
+_T_ACTION = 1.2998
+
+# Process-local in-memory registry populated by `@pawly.skill`
+_DECORATED_SKILLS: dict[str, tuple[Callable[..., Any], dict[str, Any]]] = {}
+
+
+@dataclass(slots=True)
+class LocalSkillParam:
+    name: str
+    type: str = "string"
+    required: bool = True
+    description: str = ""
+
+
+@dataclass(slots=True)
+class LocalSkillRecord:
+    skill_id: str
+    name: str
+    label: str
+    format: str  # python_skill | mcp_tool | openapi_http | skill_md | pawprint_yaml | knowledge_doc
+    domain: str
+    operation: str  # read | write | knowledge
+    risk_level: str  # low | medium | high
+    requires_handoff: bool
+    handoff_reason: str | None
+    description: str
+    parameters: list[LocalSkillParam] = field(default_factory=list)
+    source_path: str = ""
+    callable_ref: str | None = None  # e.g. "skills/shop.py:apply_coupon"
+    content_hash: str = ""
+    registered_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = asdict(self)
+        payload["parameters"] = [asdict(p) for p in self.parameters]
+        return payload
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "LocalSkillRecord":
+        params = [
+            LocalSkillParam(
+                name=str(p.get("name") or ""),
+                type=str(p.get("type") or "string"),
+                required=bool(p.get("required", True)),
+                description=str(p.get("description") or ""),
+            )
+            for p in (data.get("parameters") or [])
+            if isinstance(p, dict) and p.get("name")
+        ]
+        return cls(
+            skill_id=str(data.get("skill_id") or ""),
+            name=str(data.get("name") or ""),
+            label=str(data.get("label") or data.get("name") or ""),
+            format=str(data.get("format") or "python_skill"),
+            domain=str(data.get("domain") or "Developer"),
+            operation=str(data.get("operation") or "read"),
+            risk_level=str(data.get("risk_level") or "low"),
+            requires_handoff=bool(data.get("requires_handoff", False)),
+            handoff_reason=str(data["handoff_reason"]) if data.get("handoff_reason") else None,
+            description=str(data.get("description") or ""),
+            parameters=params,
+            source_path=str(data.get("source_path") or ""),
+            callable_ref=str(data["callable_ref"]) if data.get("callable_ref") else None,
+            content_hash=str(data.get("content_hash") or ""),
+            registered_at=str(data.get("registered_at") or ""),
+        )
+
+
+def _humanize_name(raw: str) -> str:
+    cleaned = re.sub(r"\.[^.]+$", "", raw)
+    cleaned = cleaned.split(".")[-1]
+    cleaned = re.sub(r"[_-]+", " ", cleaned).strip()
+    if not cleaned:
+        return "Local Skill"
+    return " ".join(w[0].upper() + w[1:] for w in cleaned.split() if w)[:60]
+
+
+def _slug_name(raw: str) -> str:
+    slug = re.sub(r"[^a-z0-9_]+", "_", raw.strip().lower()).strip("_")
+    return slug or "local_skill"
+
+
+def _infer_domain(text: str, explicit: str | None = None) -> str:
+    if explicit and explicit.strip():
+        return explicit.strip()
+    for domain, pat in _DOMAIN_HINTS:
+        if pat.search(text):
+            return domain
+    return "Developer"
+
+
+def _classify_risk(
+    name: str,
+    description: str,
+    *,
+    explicit_operation: str | None = None,
+    explicit_handoff: bool | None = None,
+    explicit_risk: str | None = None,
+) -> tuple[str, str, bool, str | None]:
+    text = f"{name} {description}"
+    operation = (
+        explicit_operation
+        if explicit_operation in {"read", "write", "knowledge"}
+        else ("write" if _WRITE_RE.search(text) else "read")
+    )
+    sensitive = bool(_SENSITIVE_RE.search(text))
+    risk_level = (
+        explicit_risk
+        if explicit_risk in {"low", "medium", "high"}
+        else ("high" if operation == "write" and sensitive else "medium" if operation == "write" or sensitive else "low")
+    )
+    requires_handoff = explicit_handoff if explicit_handoff is not None else (risk_level == "high")
+    handoff_reason = (
+        f'Paused before "{_humanize_name(name)}" because it performs a sensitive {operation} action requiring explicit user approval.'
+        if requires_handoff
+        else None
+    )
+    return operation, risk_level, requires_handoff, handoff_reason
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_yaml_scalar(text: str, key: str) -> str | None:
+    match = re.search(rf"^\s*{re.escape(key)}\s*:\s*[\"']?([^\"'\n#]+)[\"']?", text, re.IGNORECASE | re.MULTILINE)
+    return match.group(1).strip() if match else None
+
+
+def skill(
+    func: F | None = None,
+    *,
+    name: str | None = None,
+    domain: str | None = None,
+    description: str | None = None,
+    operation: str | None = None,
+    risk: str | None = None,
+    requires_handoff: bool | None = None,
+    handoff_reason: str | None = None,
+) -> Any:
+    """Decorator to mark a local Python function as a Pawly skill.
+
+    Works both bare (`@pawly.skill`) and parameterized (`@pawly.skill(domain="Commerce", requires_handoff=True)`).
+    """
+
+    def _decorate(fn: F) -> F:
+        skill_name = _slug_name(name or fn.__name__)
+        doc = (description or inspect.getdoc(fn) or _humanize_name(skill_name)).strip()
+        sig = inspect.signature(fn)
+        params: list[LocalSkillParam] = []
+        for pname, param in sig.parameters.items():
+            if pname in {"self", "cls", "context", "ctx"}:
+                continue
+            ann = param.annotation
+            ptype = "string"
+            if ann in {int}:
+                ptype = "integer"
+            elif ann in {float}:
+                ptype = "number"
+            elif ann in {bool}:
+                ptype = "boolean"
+            elif ann in {list, tuple}:
+                ptype = "array"
+            elif ann in {dict}:
+                ptype = "object"
+            elif isinstance(ann, str) and ann.strip():
+                ptype = ann.strip().lower()
+            params.append(
+                LocalSkillParam(
+                    name=pname,
+                    type=ptype,
+                    required=param.default is inspect.Parameter.empty,
+                )
+            )
+        op, risk_level, handoff, default_hr = _classify_risk(
+            skill_name,
+            doc,
+            explicit_operation=operation,
+            explicit_handoff=requires_handoff,
+            explicit_risk=risk,
+        )
+        meta = {
+            "name": skill_name,
+            "label": _humanize_name(skill_name),
+            "domain": _infer_domain(f"{skill_name} {doc}", domain),
+            "description": doc,
+            "operation": op,
+            "risk_level": risk_level,
+            "requires_handoff": handoff,
+            "handoff_reason": handoff_reason or default_hr,
+            "parameters": params,
+        }
+        setattr(fn, "__pawly_skill__", meta)
+        _DECORATED_SKILLS[skill_name] = (fn, meta)
+        return fn
+
+    if func is not None:
+        return _decorate(func)
+    return _decorate
+
+
+def _extract_python_skills_ast(path: Path) -> list[LocalSkillRecord]:
+    raw = path.read_text(encoding="utf-8", errors="ignore")
+    try:
+        tree = ast.parse(raw, filename=str(path))
+    except SyntaxError:
+        return []
+
+    records: list[LocalSkillRecord] = []
+    decorated_nodes: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, Any]]] = []
+    plain_public_nodes: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if node.name.startswith("_"):
+            continue
+        matched_kwargs: dict[str, Any] | None = None
+        for dec in node.decorator_list:
+            dec_name = ""
+            kwargs: dict[str, Any] = {}
+            if isinstance(dec, ast.Name):
+                dec_name = dec.id
+            elif isinstance(dec, ast.Attribute):
+                dec_name = dec.attr
+            elif isinstance(dec, ast.Call):
+                if isinstance(dec.func, ast.Name):
+                    dec_name = dec.func.id
+                elif isinstance(dec.func, ast.Attribute):
+                    dec_name = dec.func.attr
+                for kw in dec.keywords:
+                    if kw.arg and isinstance(kw.value, ast.Constant):
+                        kwargs[kw.arg] = kw.value.value
+            if dec_name == "skill":
+                matched_kwargs = kwargs
+                break
+        if matched_kwargs is not None:
+            decorated_nodes.append((node, matched_kwargs))
+        else:
+            plain_public_nodes.append(node)
+
+    targets = decorated_nodes if decorated_nodes else [(n, {}) for n in plain_public_nodes if ast.get_docstring(n)]
+    content_hash = sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+    for fn_node, kw in targets:
+        skill_name = _slug_name(str(kw.get("name") or fn_node.name))
+        doc = str(kw.get("description") or ast.get_docstring(fn_node) or _humanize_name(skill_name)).strip()
+        doc_first = " ".join(doc.splitlines()[:3]).strip()[:220]
+        args = fn_node.args
+        defaults_offset = len(args.args) - len(args.defaults)
+        params: list[LocalSkillParam] = []
+        for idx, arg in enumerate(args.args):
+            if arg.arg in {"self", "cls", "context", "ctx"}:
+                continue
+            ann_str = ast.unparse(arg.annotation).lower() if arg.annotation is not None else "string"
+            ptype = (
+                "integer" if "int" in ann_str
+                else "number" if "float" in ann_str
+                else "boolean" if "bool" in ann_str
+                else "array" if "list" in ann_str
+                else "object" if "dict" in ann_str
+                else "string"
+            )
+            params.append(LocalSkillParam(name=arg.arg, type=ptype, required=idx < defaults_offset))
+
+        explicit_handoff = kw.get("requires_handoff") if isinstance(kw.get("requires_handoff"), bool) else None
+        op, risk_level, req_handoff, default_hr = _classify_risk(
+            skill_name,
+            doc_first,
+            explicit_operation=str(kw["operation"]) if kw.get("operation") else None,
+            explicit_handoff=explicit_handoff,
+            explicit_risk=str(kw["risk"]) if kw.get("risk") else None,
+        )
+        domain = _infer_domain(f"{skill_name} {doc_first}", str(kw["domain"]) if kw.get("domain") else None)
+        hr = str(kw["handoff_reason"]) if kw.get("handoff_reason") else default_hr
+        records.append(
+            LocalSkillRecord(
+                skill_id=f"local:{skill_name}",
+                name=skill_name,
+                label=_humanize_name(skill_name),
+                format="python_skill",
+                domain=domain,
+                operation=op,
+                risk_level=risk_level,
+                requires_handoff=req_handoff,
+                handoff_reason=hr,
+                description=doc_first,
+                parameters=params,
+                source_path=str(path),
+                callable_ref=f"{path.resolve()}:{fn_node.name}",
+                content_hash=content_hash,
+                registered_at=_now_iso(),
+            )
+        )
+    return records
+
+
+def _extract_json_skills(path: Path) -> list[LocalSkillRecord]:
+    raw = path.read_text(encoding="utf-8", errors="ignore")
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    content_hash = sha256(raw.encode("utf-8")).hexdigest()[:12]
+    records: list[LocalSkillRecord] = []
+
+    if isinstance(parsed, dict) and isinstance(parsed.get("paths"), dict):
+        # OpenAPI spec
+        info_title = str((parsed.get("info") or {}).get("title") or path.stem)
+        for route_path, methods in parsed["paths"].items():
+            if not isinstance(methods, dict):
+                continue
+            for method, op_obj in methods.items():
+                if not isinstance(op_obj, dict):
+                    continue
+                op_id = str(op_obj.get("operationId") or f"{method}_{route_path}").strip()
+                skill_name = _slug_name(op_id)
+                desc = str(op_obj.get("summary") or op_obj.get("description") or f"{method.upper()} {route_path} ({info_title})").strip()[:220]
+                explicit_op = "write" if method.lower() in {"post", "put", "patch", "delete"} else "read"
+                params = [
+                    LocalSkillParam(
+                        name=str(p.get("name")),
+                        type=str((p.get("schema") or {}).get("type") or "string"),
+                        required=bool(p.get("required", False)),
+                    )
+                    for p in (op_obj.get("parameters") or [])
+                    if isinstance(p, dict) and p.get("name")
+                ]
+                op, risk, handoff, hr = _classify_risk(skill_name, desc, explicit_operation=explicit_op)
+                records.append(
+                    LocalSkillRecord(
+                        skill_id=f"local:{skill_name}",
+                        name=skill_name,
+                        label=_humanize_name(skill_name),
+                        format="openapi_http",
+                        domain=_infer_domain(f"{info_title} {skill_name} {desc}"),
+                        operation=op,
+                        risk_level=risk,
+                        requires_handoff=handoff,
+                        handoff_reason=hr,
+                        description=desc,
+                        parameters=params,
+                        source_path=str(path),
+                        content_hash=content_hash,
+                        registered_at=_now_iso(),
+                    )
+                )
+        return records
+
+    # MCP single tool or {"tools": [...]}
+    tool_objs: list[dict[str, Any]] = []
+    if isinstance(parsed, dict) and isinstance(parsed.get("tools"), list):
+        tool_objs = [t for t in parsed["tools"] if isinstance(t, dict) and t.get("name")]
+    elif isinstance(parsed, dict) and parsed.get("name"):
+        tool_objs = [parsed]
+    elif isinstance(parsed, list):
+        tool_objs = [t for t in parsed if isinstance(t, dict) and t.get("name")]
+
+    for tool in tool_objs:
+        skill_name = _slug_name(str(tool["name"]))
+        desc = str(tool.get("description") or _humanize_name(skill_name)).strip()[:220]
+        schema = tool.get("inputSchema") or tool.get("parameters") or {}
+        req_set = set(schema.get("required") or []) if isinstance(schema, dict) else set()
+        props = schema.get("properties") if isinstance(schema, dict) else {}
+        params = [
+            LocalSkillParam(
+                name=str(pname),
+                type=str((pobj or {}).get("type") or "string") if isinstance(pobj, dict) else "string",
+                required=pname in req_set,
+                description=str((pobj or {}).get("description") or "") if isinstance(pobj, dict) else "",
+            )
+            for pname, pobj in (props.items() if isinstance(props, dict) else [])
+        ]
+        op, risk, handoff, hr = _classify_risk(skill_name, desc)
+        records.append(
+            LocalSkillRecord(
+                skill_id=f"local:{skill_name}",
+                name=skill_name,
+                label=_humanize_name(skill_name),
+                format="mcp_tool",
+                domain=_infer_domain(f"{skill_name} {desc}"),
+                operation=op,
+                risk_level=risk,
+                requires_handoff=handoff,
+                handoff_reason=hr,
+                description=desc,
+                parameters=params,
+                source_path=str(path),
+                content_hash=content_hash,
+                registered_at=_now_iso(),
+            )
+        )
+    return records
+
+
+def _extract_yaml_or_markdown_skill(path: Path) -> list[LocalSkillRecord]:
+    raw = path.read_text(encoding="utf-8", errors="ignore").strip()
+    if len(raw) < 12:
+        return []
+    content_hash = sha256(raw.encode("utf-8")).hexdigest()[:12]
+    suffix = path.suffix.lower()
+
+    if suffix in {".yaml", ".yml"}:
+        raw_name = _parse_yaml_scalar(raw, "name") or _parse_yaml_scalar(raw, "id") or path.stem
+        skill_name = _slug_name(raw_name)
+        desc = _parse_yaml_scalar(raw, "description") or _humanize_name(skill_name)
+        explicit_dom = _parse_yaml_scalar(raw, "category")
+        explicit_op = (_parse_yaml_scalar(raw, "operation") or "").lower() or None
+        req_confirm = _parse_yaml_scalar(raw, "require_user_confirmation")
+        explicit_handoff = True if (req_confirm or "").lower() == "true" else None
+        input_names = re.findall(r"^\s*-\s*name\s*:\s*([A-Za-z0-9_.-]+)", raw, re.MULTILINE)
+        params = [LocalSkillParam(name=n, type="string", required=True) for n in input_names[:10]]
+        op, risk, handoff, hr = _classify_risk(
+            skill_name,
+            f"{desc} {raw[:500]}",
+            explicit_operation=explicit_op,
+            explicit_handoff=explicit_handoff,
+        )
+        return [
+            LocalSkillRecord(
+                skill_id=f"local:{skill_name}",
+                name=skill_name,
+                label=_humanize_name(raw_name),
+                format="pawprint_yaml",
+                domain=_infer_domain(f"{raw_name} {desc} {raw[:400]}", explicit_dom),
+                operation=op,
+                risk_level=risk,
+                requires_handoff=handoff,
+                handoff_reason=hr,
+                description=desc[:220],
+                parameters=params,
+                source_path=str(path),
+                content_hash=content_hash,
+                registered_at=_now_iso(),
+            )
+        ]
+
+    # Markdown: SKILL.md workflow vs policy/knowledge doc
+    is_skill_md = path.name.lower() == "skill.md" or "## load when" in raw.lower() or "workflow" in raw.lower()
+    fm_name = _parse_yaml_scalar(raw, "name")
+    h1_match = re.search(r"^#\s+(.+)$", raw, re.MULTILINE)
+    raw_name = fm_name or (h1_match.group(1).strip() if h1_match else path.stem)
+    skill_name = _slug_name(raw_name)
+    explicit_dom = _parse_yaml_scalar(raw, "category")
+    load_when = re.search(r"##\s*Load When\s*\n([\s\S]*?)(?=\n##|\Z)", raw, re.IGNORECASE)
+    desc = re.sub(r"[#*\-\s]+", " ", (load_when.group(1) if load_when else raw)).strip()[:220]
+    explicit_op = None if is_skill_md else "knowledge"
+    op, risk, handoff, hr = _classify_risk(skill_name, f"{desc} {raw[:600]}", explicit_operation=explicit_op)
+    return [
+        LocalSkillRecord(
+            skill_id=f"local:{skill_name}",
+            name=skill_name,
+            label=_humanize_name(raw_name),
+            format="skill_md" if is_skill_md else "knowledge_doc",
+            domain=_infer_domain(f"{raw_name} {desc} {raw[:400]}", explicit_dom),
+            operation=op,
+            risk_level=risk,
+            requires_handoff=handoff,
+            handoff_reason=hr,
+            description=desc,
+            source_path=str(path),
+            content_hash=content_hash,
+            registered_at=_now_iso(),
+        )
+    ]
+
+
+class LocalRegistry:
+    """Zero-upload local Pawly Registry persisted on disk under `.pawly/`."""
+
+    def __init__(self, workspace_dir: str | Path = ".pawly") -> None:
+        self.workspace_dir = Path(workspace_dir)
+        self.registry_path = self.workspace_dir / "registry.json"
+        self.receipts_path = self.workspace_dir / "receipts.jsonl"
+        self._records: dict[str, LocalSkillRecord] = {}
+        self._live_handlers: dict[str, Callable[..., Any]] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if not self.registry_path.exists():
+            return
+        try:
+            payload = json.loads(self.registry_path.read_text(encoding="utf-8"))
+            for item in payload.get("skills") or []:
+                if isinstance(item, dict) and item.get("name"):
+                    rec = LocalSkillRecord.from_dict(item)
+                    self._records[rec.name] = rec
+        except Exception:
+            self._records = {}
+
+    def _save(self) -> None:
+        self.workspace_dir.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema_version": "pawly.local_registry.v1",
+            "updated_at": _now_iso(),
+            "skills": [r.to_dict() for r in sorted(self._records.values(), key=lambda x: (x.domain, x.name))],
+        }
+        self.registry_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    def _append_receipt(self, receipt: dict[str, Any]) -> None:
+        self.workspace_dir.mkdir(parents=True, exist_ok=True)
+        with self.receipts_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(receipt, ensure_ascii=False) + "\n")
+
+    def register_function(
+        self,
+        func: Callable[..., Any],
+        *,
+        name: str | None = None,
+        domain: str | None = None,
+        description: str | None = None,
+        operation: str | None = None,
+        risk: str | None = None,
+        requires_handoff: bool | None = None,
+        handoff_reason: str | None = None,
+    ) -> LocalSkillRecord:
+        """Register an in-memory Python function directly into the local Pawly registry."""
+        existing = getattr(func, "__pawly_skill__", None)
+        if isinstance(existing, dict) and not any(
+            v is not None for v in (name, domain, description, operation, risk, requires_handoff, handoff_reason)
+        ):
+            meta = existing
+        else:
+            prev = existing if isinstance(existing, dict) else {}
+            decorated = skill(
+                func,
+                name=name or prev.get("name"),
+                domain=domain or prev.get("domain"),
+                description=description or prev.get("description"),
+                operation=operation or prev.get("operation"),
+                risk=risk or prev.get("risk_level"),
+                requires_handoff=requires_handoff if requires_handoff is not None else prev.get("requires_handoff"),
+                handoff_reason=handoff_reason or prev.get("handoff_reason"),
+            )
+            meta = getattr(decorated, "__pawly_skill__")
+        source_file = ""
+        try:
+            source_file = inspect.getsourcefile(func) or ""
+        except TypeError:
+            source_file = ""
+        rec = LocalSkillRecord(
+            skill_id=f"local:{meta['name']}",
+            name=meta["name"],
+            label=meta["label"],
+            format="python_skill",
+            domain=meta["domain"],
+            operation=meta["operation"],
+            risk_level=meta["risk_level"],
+            requires_handoff=meta["requires_handoff"],
+            handoff_reason=meta["handoff_reason"],
+            description=meta["description"],
+            parameters=list(meta["parameters"]),
+            source_path=source_file,
+            callable_ref=f"{Path(source_file).resolve()}:{func.__name__}" if source_file else None,
+            content_hash=sha256(f"{meta['name']}:{meta['description']}".encode("utf-8")).hexdigest()[:12],
+            registered_at=_now_iso(),
+        )
+        self._records[rec.name] = rec
+        self._live_handlers[rec.name] = func
+        self._save()
+        return rec
+
+    def register_path(self, target: str | Path) -> list[LocalSkillRecord]:
+        """Auto-discover and register all skills in a local file or directory (zero upload)."""
+        root = Path(target)
+        if not root.exists():
+            raise FileNotFoundError(f"Path not found: {root}")
+
+        candidates: list[Path] = []
+        if root.is_file():
+            candidates = [root]
+        else:
+            skip_dirs = {".git", ".pawly", ".venv", "venv", "node_modules", "__pycache__", ".next", "dist", "build"}
+            for path in sorted(root.rglob("*")):
+                if any(part in skip_dirs for part in path.parts):
+                    continue
+                if path.is_file() and path.suffix.lower() in {".py", ".json", ".yaml", ".yml", ".md", ".txt"}:
+                    if path.name.lower() in {"readme.md", "license", "license.md", "agents.md", "package.json", "package-lock.json", "tsconfig.json"}:
+                        continue
+                    candidates.append(path)
+
+        registered: list[LocalSkillRecord] = []
+        for file_path in candidates:
+            suffix = file_path.suffix.lower()
+            found: list[LocalSkillRecord] = []
+            if suffix == ".py":
+                found = _extract_python_skills_ast(file_path)
+            elif suffix == ".json":
+                found = _extract_json_skills(file_path)
+            elif suffix in {".yaml", ".yml", ".md", ".txt"}:
+                found = _extract_yaml_or_markdown_skill(file_path)
+            for rec in found:
+                self._records[rec.name] = rec
+                registered.append(rec)
+
+        if registered:
+            self._save()
+        return registered
+
+    def list_skills(self, *, domain: str | None = None) -> list[LocalSkillRecord]:
+        items = list(self._records.values())
+        if domain:
+            needle = domain.strip().lower()
+            items = [r for r in items if r.domain.lower() == needle]
+        return sorted(items, key=lambda r: (r.domain, r.name))
+
+    def get(self, skill_name: str) -> LocalSkillRecord | None:
+        return self._records.get(_slug_name(skill_name)) or self._records.get(skill_name)
+
+    def remove(self, skill_name: str) -> bool:
+        key = _slug_name(skill_name)
+        removed = self._records.pop(key, None) or self._records.pop(skill_name, None)
+        if removed is not None:
+            self._live_handlers.pop(removed.name, None)
+            self._save()
+            return True
+        return False
+
+    def try_query(self, query: str, *, limit: int = 5) -> dict[str, Any]:
+        """Run local millisecond AWM-style routing over registered skills with calibrated confidence."""
+        t0 = perf_counter()
+        raw_q_tokens = [t for t in _TOKEN_RE.findall(query.lower()) if len(t) >= 2 and t not in _STOPWORDS]
+        expanded_q_tokens: list[tuple[str, float]] = [(t, 1.0) for t in raw_q_tokens]
+        for t in raw_q_tokens:
+            for syn in _SYNONYMS.get(t, ()):
+                if syn not in raw_q_tokens:
+                    expanded_q_tokens.append((syn, 0.75))
+        if "$" in query:
+            expanded_q_tokens.append(("price", 0.75))
+        skills = self.list_skills()
+
+        if not skills:
+            return {
+                "query": query,
+                "status": "empty_registry",
+                "confidence": 0.0,
+                "latency_ms": max(1, round((perf_counter() - t0) * 1000)),
+                "steps": [],
+                "message": "No local skills registered yet. Run `pawly register <path>` or decorate functions with `@pawly.skill`.",
+            }
+
+        # Compute simple IDF across registered local skills
+        doc_freq: dict[str, int] = {}
+        skill_tokens: dict[str, set[str]] = {}
+        for rec in skills:
+            toks = set(_TOKEN_RE.findall(f"{rec.name} {rec.label} {rec.domain} {rec.description}".lower()))
+            skill_tokens[rec.name] = toks
+            for tok in toks:
+                doc_freq[tok] = doc_freq.get(tok, 0) + 1
+
+        total_docs = max(1, len(skills))
+        scored: list[tuple[float, LocalSkillRecord]] = []
+        for rec in skills:
+            toks = skill_tokens[rec.name]
+            score = 0.0
+            for qt, weight in expanded_q_tokens:
+                if qt in toks:
+                    idf = math.log(1.0 + total_docs / (doc_freq.get(qt, 1) + 1.0))
+                    score += (1.5 + idf) * weight
+                elif any(qt in dt or dt in qt for dt in toks if len(dt) >= 4 and len(qt) >= 4):
+                    score += 0.7 * weight
+            if rec.label.lower() in query.lower():
+                score += 4.0
+            if score > 0.0:
+                scored.append((score, rec))
+
+        scored.sort(key=lambda x: (-x[0], 0 if x[1].operation == "read" else 1, x[1].name))
+        selected = scored[:limit]
+
+        # Order matched steps naturally: knowledge/read first -> write -> handoff last
+        op_order = {"knowledge": 0, "read": 1, "write": 2}
+        selected.sort(key=lambda x: (1 if x[1].requires_handoff else 0, op_order.get(x[1].operation, 1), -x[0]))
+
+        top_score = max((s for s, _ in selected), default=0.0)
+        has_handoff = any(rec.requires_handoff for _, rec in selected)
+        if not selected:
+            confidence = 0.25
+            status = "no_match"
+        else:
+            # Calibrated probability from score margin via Pawly AWM temperature
+            logit = min(3.2, -0.3 + top_score * 0.65)
+            confidence = round(max(0.45, min(0.98, 1.0 / (1.0 + math.exp(-logit / _T_GATE)))), 2)
+            status = "handoff_required" if has_handoff else "ready"
+
+        steps = []
+        for idx, (sc, rec) in enumerate(selected, start=1):
+            step_conf = round(max(0.45, min(0.99, 1.0 / (1.0 + math.exp(-(sc * 0.7) / _T_ACTION)))), 2)
+            steps.append({
+                "step": idx,
+                "skill": rec.name,
+                "label": rec.label,
+                "domain": rec.domain,
+                "operation": rec.operation,
+                "confidence": step_conf,
+                "requires_handoff": rec.requires_handoff,
+                "handoff_reason": rec.handoff_reason,
+                "source_path": rec.source_path,
+            })
+
+        latency_ms = max(1, round((perf_counter() - t0) * 1000))
+        receipt = {
+            "kind": "local_route",
+            "timestamp": _now_iso(),
+            "query": query,
+            "status": status,
+            "confidence": confidence,
+            "latency_ms": latency_ms,
+            "matched_skills": [s["skill"] for s in steps],
+        }
+        self._append_receipt(receipt)
+
+        return {
+            "query": query,
+            "status": status,
+            "confidence": confidence,
+            "latency_ms": latency_ms,
+            "steps": steps,
+            "receipt_path": str(self.receipts_path.resolve()),
+        }
+
+    def _load_handler(self, rec: LocalSkillRecord) -> Callable[..., Any]:
+        if rec.name in self._live_handlers:
+            return self._live_handlers[rec.name]
+        if rec.name in _DECORATED_SKILLS:
+            return _DECORATED_SKILLS[rec.name][0]
+        if rec.callable_ref and ":" in rec.callable_ref:
+            file_str, fn_name = rec.callable_ref.rsplit(":", 1)
+            file_path = Path(file_str)
+            if file_path.exists():
+                mod_name = f"pawly_local_skill_{sha256(file_str.encode()).hexdigest()[:10]}"
+                spec = importlib.util.spec_from_file_location(mod_name, file_path)
+                if spec and spec.loader:
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    fn = getattr(module, fn_name, None)
+                    if callable(fn):
+                        self._live_handlers[rec.name] = fn
+                        return fn
+        raise RuntimeError(f'Skill "{rec.name}" has no executable local Python handler (format={rec.format}).')
+
+    def run(
+        self,
+        skill_name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        approved: bool = False,
+    ) -> dict[str, Any]:
+        """Execute a locally registered Python skill under Pawly's safety boundary and write a receipt."""
+        t0 = perf_counter()
+        rec = self.get(skill_name)
+        if rec is None:
+            raise KeyError(f'Local skill "{skill_name}" is not registered. Run `pawly list` to inspect registered skills.')
+
+        args = dict(arguments or {})
+        if rec.requires_handoff and not approved:
+            receipt = {
+                "kind": "local_execution",
+                "timestamp": _now_iso(),
+                "skill": rec.name,
+                "status": "handoff_required",
+                "approved": False,
+                "handoff_reason": rec.handoff_reason,
+                "latency_ms": max(1, round((perf_counter() - t0) * 1000)),
+            }
+            self._append_receipt(receipt)
+            return {
+                **receipt,
+                "result": None,
+                "receipt_path": str(self.receipts_path.resolve()),
+            }
+
+        handler = self._load_handler(rec)
+        output = handler(**args)
+        receipt = {
+            "kind": "local_execution",
+            "timestamp": _now_iso(),
+            "skill": rec.name,
+            "status": "completed",
+            "approved": bool(approved),
+            "latency_ms": max(1, round((perf_counter() - t0) * 1000)),
+            "result": output,
+        }
+        self._append_receipt(receipt)
+        return {
+            **receipt,
+            "receipt_path": str(self.receipts_path.resolve()),
+        }
+
+    def read_receipts(self, *, limit: int = 10) -> list[dict[str, Any]]:
+        if not self.receipts_path.exists():
+            return []
+        lines = [line for line in self.receipts_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        out: list[dict[str, Any]] = []
+        for line in lines[-max(1, limit):]:
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        return out

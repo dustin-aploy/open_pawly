@@ -5,8 +5,8 @@ backend-path = ["."]
 
 [project]
 name = "pawly"
-version = "0.1.5"
-description = "Lightweight reference implementation of the Aploy Pawly execution-boundary controller."
+version = "0.2.0"
+description = "Open Pawly SDK & CLI — zero-upload local Skill Registry, AWM routing, and execution-boundary controller."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -20,10 +20,13 @@ classifiers = [
   "Programming Language :: Python :: 3 :: Only",
 ]
 
+[project.scripts]
+pawly = "pawly.cli:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 
 [project.urls]
-Homepage = "https://github.com/dustin-aploy/open_pawly"
+Homepage = "https://developer.aploy.ai/skills"
 Repository = "https://github.com/dustin-aploy/open_pawly"
 Issues = "https://github.com/dustin-aploy/open_pawly/issues"

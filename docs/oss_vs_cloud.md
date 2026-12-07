@@ -26,6 +26,10 @@ memory-conflict, permission-escalation, and governance optimization.
 Credential-Verified is a trust verification layer on Cloud Plus or Cloud Pro.
 It is not a plan and does not replace the Credential Vault included in Starter.
 
+Cloud Managed Access adds qualified Managed API calls, Managed OAuth, and
+BYOK on top of that vault. Local credentials are not migrated. A provider
+Pawly has not qualified stays unavailable.
+
 Start with the [Open Pawly quickstart](../README.md#quickstart), then create a
 project in [Pawly Developer](https://developer.aploy.ai/pawly) when managed
 infrastructure is needed.

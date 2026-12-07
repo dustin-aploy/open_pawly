@@ -18,11 +18,12 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Build wheel
+      - name: Build wheel and sdist
         run: |
           python -m pip install --upgrade pip
           mkdir -p dist
           python -m pip wheel . --no-deps --no-build-isolation -w dist/
+          python -c 'import build_backend; print(build_backend.build_sdist("dist"))'
 
       - name: Upload to PyPI
         env:
@@ -30,4 +31,5 @@ jobs:
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
         run: |
           python -m pip install twine
+          python -m twine check dist/*
           python -m twine upload --skip-existing --verbose dist/*

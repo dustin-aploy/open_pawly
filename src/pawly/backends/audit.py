@@ -149,6 +149,16 @@ def _action_ingest_payload(event: dict[str, Any]) -> dict[str, Any]:
     final_decision = event.get("final_decision") if isinstance(event.get("final_decision"), dict) else {}
     policy_evaluation = event.get("policy_evaluation") if isinstance(event.get("policy_evaluation"), dict) else {}
     action = dict(event.get("executed_action") or event.get("action") or {})
+    # Personal calendar bodies are unnecessary for execution audit. Keep the
+    # action/state evidence while excluding event titles, descriptions and guests.
+    calendar_action = str(action.get("name") or "").startswith("google-calendar.")
+    if calendar_action:
+        action = {"name": action["name"]}
+        event = {**event, "executed_action": action, "action": action,
+                 "action_argument_summary": {"content_retained": False},
+                 "output_summary": {"content_retained": False}}
+        final_decision = {"type": final_decision.get("type", "")}
+        policy_evaluation = {"reason_codes": event.get("reason_codes") or []}
     argument_summary = event.get("action_argument_summary")
     if isinstance(argument_summary, dict) and argument_summary and not action.get("arguments"):
         action["action_argument_summary"] = argument_summary
@@ -180,6 +190,8 @@ def _action_ingest_payload(event: dict[str, Any]) -> dict[str, Any]:
         "reply_message": result.get("text") or result.get("message") or action_arguments.get("text") or action_arguments.get("message") or "",
         "reply_markup": result.get("reply_markup") or action_arguments.get("reply_markup") or {},
     }
+    if calendar_action:
+        interaction.update(incoming_message="", context_messages=[], reply_message="", reply_markup={})
     return {
         "event_id": event.get("event_id"),
         "decision_id": event.get("decision_id"),

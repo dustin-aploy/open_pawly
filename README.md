@@ -10,6 +10,14 @@
   <strong>The local, open-source Action Layer for AI agents.</strong>
 </p>
 
+**One Pawly Key. Access every supported tool.**
+
+Pawly Cloud can broker supported tools with one project API key. No separate
+provider developer registration for supported Managed Access integrations.
+User or organization authorization may still be required. Open Pawly keeps
+the local Credential Provider, local Policy, and local execution; those are
+not moved to Cloud unless you choose the Managed Access client.
+
 Pawly is the Action Layer between AI agents and real-world execution. Open Pawly
 provides that layer locally: an agent delegates a goal, local Policy evaluates
 every registered Skill/action, approved work runs through the local execution
@@ -92,6 +100,54 @@ The PyPI package dependency is `pawly-pawprint`. Do not install the unrelated
 package named `pawprint`.
 
 ## Quickstart
+
+### Zero-Upload Local Mode (CLI & `@pawly.skill` SDK)
+
+Register local Python skills, MCP tool JSON, OpenAPI specs, `SKILL.md` workflows, or Pawprint YAML straight from your machine—no upload, no cloud account required:
+
+```bash
+pip install pawly
+
+# 1. Initialize .pawly/ and a starter @pawly.skill file
+pawly init
+
+# 2. Register your own local skills folder (Python, MCP, OpenAPI, SKILL.md, YAML)
+pawly register ./skills
+
+# 3. Try local millisecond routing + safety handoff gates
+pawly try "find wireless headphones under 350 USD and place an order"
+
+# 4. Run a local Python skill under Pawly's approval boundary
+pawly run search_products --args '{"query": "headphones", "max_price": 350}'
+pawly run place_order --args '{"sku": "WH-1000XM5", "quantity": 1}' --approve
+
+# 5. Inspect local JSONL audit receipts or print an AI coding agent setup prompt
+pawly receipts --limit 10
+pawly agent-prompt
+```
+
+Or use the Python SDK directly with `@pawly.skill` and `LocalRegistry`:
+
+```python
+import pawly
+
+@pawly.skill(domain="Commerce", description="Search local catalog by query and max price.")
+def search_products(query: str, max_price: float = 350.0) -> dict:
+    return {"query": query, "max_price": max_price, "results": []}
+
+@pawly.skill(domain="Commerce", operation="write", requires_handoff=True)
+def place_order(sku: str, quantity: int = 1) -> dict:
+    return {"status": "order_submitted", "sku": sku, "quantity": quantity}
+
+registry = pawly.LocalRegistry(".pawly")
+registry.register_function(search_products)
+registry.register_function(place_order)
+
+plan = registry.try_query("find headphones under $350 and place an order")
+print(plan["status"], plan["confidence"], [s["skill"] for s in plan["steps"]])
+```
+
+Every CLI subcommand also accepts `--json` for Cursor, Claude Code, Codex, and CI pipelines.
 
 For generated Skill/action Pawprints and local `smart` decisions, see
 [`docs/smart-pawprint.md`](docs/smart-pawprint.md).
