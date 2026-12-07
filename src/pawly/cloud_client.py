@@ -81,6 +81,30 @@ def get_or_create_device_id() -> str:
         return f"dev_{uuid.uuid4().hex[:20]}"
 
 
+def trial_token_file_path() -> Path:
+    return get_pawly_home() / "trial_token"
+
+
+def load_trial_token() -> str | None:
+    path = trial_token_file_path()
+    try:
+        if path.exists():
+            val = path.read_text(encoding="utf-8").strip()
+            return val or None
+    except OSError:
+        return None
+    return None
+
+
+def save_trial_token(token: str) -> None:
+    path = trial_token_file_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(token.strip() + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def load_credentials() -> dict[str, Any]:
     path = credentials_file_path()
     if not path.exists():
@@ -211,11 +235,15 @@ class CloudAWMClient:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "open-pawly-cli/0.3.0",
+            "User-Agent": "open-pawly-cli/0.3.1",
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
             headers["X-Pawly-Key"] = self.api_key
+        else:
+            existing_trial_token = load_trial_token()
+            if existing_trial_token:
+                headers["X-Pawly-Trial-Token"] = existing_trial_token
 
         url = f"{self.cloud_url}/api/pawly/cli/route"
         req = urllib_request.Request(
@@ -227,7 +255,10 @@ class CloudAWMClient:
         try:
             with urllib_request.urlopen(req, timeout=self.timeout) as resp:
                 raw = resp.read().decode("utf-8")
-                return json.loads(raw)
+                parsed = json.loads(raw)
+                if not self.api_key and isinstance(parsed, dict) and isinstance(parsed.get("trial_token"), str):
+                    save_trial_token(parsed["trial_token"])
+                return parsed
         except urllib_error.HTTPError as exc:
             body_text = exc.read().decode("utf-8", errors="ignore")
             try:

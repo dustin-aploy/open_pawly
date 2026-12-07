@@ -5,7 +5,7 @@ backend-path = ["."]
 
 [project]
 name = "pawly"
-version = "0.3.0"
+version = "0.3.1"
 description = "Open Pawly SDK & CLI — Cloud Brain (Pawly AWM), Local Hands (multi-spec local skill execution, zero source upload)."
 readme = "README.md"
 license = { file = "LICENSE" }
