@@ -699,6 +699,7 @@ class LocalRegistry:
         api_key: str | None = None,
         cloud_url: str | None = None,
         requires_paid_skill: bool = False,
+        user_id: str | None = None,
         client: CloudAWMClient | None = None,
     ) -> dict[str, Any]:
         """Route a natural-language goal using Pawly Cloud AWM (schema-only, zero source upload).
@@ -720,6 +721,7 @@ class LocalRegistry:
                 domain=domain,
                 limit=limit,
                 requires_paid_skill=requires_paid_skill,
+                user_id=user_id,
             )
         except TrialLimitReachedError as exc:
             latency_ms = max(1, round((perf_counter() - t0) * 1000))

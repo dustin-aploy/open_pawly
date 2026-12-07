@@ -5,7 +5,7 @@ from importlib.metadata import PackageNotFoundError, version as _pkg_version
 try:
     __version__ = _pkg_version("pawly")
 except PackageNotFoundError:  # pragma: no cover - source checkout fallback
-    __version__ = "0.4.0"
+    __version__ = "0.4.1"
 
 from .adapters import (
     ClaudeSkillInvocation,

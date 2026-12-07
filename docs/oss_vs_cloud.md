@@ -1,15 +1,19 @@
-# Open Pawly and Pawly Cloud (Cloud Brain, Local Hands)
+# Open Pawly vs. Pawly Cloud
 
-**Open Pawly** (`pip install pawly`) is the open-source CLI, multi-spec Skill Registry, and Python execution client. It runs handler code, holds local credentials, enforces sensitive-write handoff approvals, and writes `.pawly/receipts.jsonl` **100% on your machine** (zero source upload).
+| Layer | Where It Runs | What It Does |
+| --- | --- | --- |
+| **Open Pawly (`pip install pawly`)** | Your machine (Apache-2.0) | Skill registration (Python, MCP, OpenAPI, `SKILL.md`, Pawprint), local handler execution, approval gates, `.pawly/receipts.jsonl` audit trail, and framework adapters |
+| **Pawly Cloud** | Hosted (`developer.aploy.ai`) | Millisecond multi-step skill routing (Pawly AWM), per-user persistent memory, SkillShield IP protection, and pay-as-you-go billing |
 
-**Pawly Cloud** (`https://developer.aploy.ai`) is the hosted **Action World Model (AWM)** brain and production governance platform. Open Pawly sends only lightweight skill schemas (name, description, typed parameters, risk tag) to Pawly Cloud AWM for semantic multi-step planning across your local skills and 661+ verified world-model actions.
+## Privacy Boundary
 
-## 3-Stage Progression
+- **Stays 100% local**: handler source code, private prompts, API keys, database credentials, and local execution receipts.
+- **Sent to Pawly**: lightweight skill metadata (name, description, typed parameter schema, read/write flag) plus the user goal.
 
-1. **Open Pawly CLI / SDK (`pip install pawly`)** — 3 free unauthenticated Cloud AWM calls out of the box, unlimited local `pawly doctor` / `pawly exec` execution, multi-spec registry (`@pawly.skill`, MCP JSON, OpenAPI 3.1, `SKILL.md`, Pawprint YAML), and local JSONL receipts.
-2. **Cloud Starter (`pawly login`, $0 · no card required)** — 50 free Cloud AWM routing calls/month, 1-click project API key, Cloud sessions, Hosted Auth, and Credential Vault basics.
-3. **Production Pay-as-you-go / Cloud Plus ($29/mo) / Cloud Pro ($99/mo)** — run `pawly billing` to bind a payment method via Stripe (**+$5 free credit**) to unlock unlimited pay-as-you-go, paid/SkillShield-protected skills, multi-account OAuth, full user context & memory, and adaptive outcome/cost optimization.
+## Pricing
 
-Credential-Verified is an optional trust verification layer on top of Cloud Plus or Cloud Pro.
+- **\$0 / month** subscription
+- **Free Starter** included via `pawly login` (no card required)
+- **Pay-as-you-go**: bind a card via `pawly billing` for **+\$5 free credit**, then **\$1 / 1,000 calls** (optional custom monthly spend cap)
 
-Start with the [Open Pawly Quickstart](../README.md#quickstart) or explore live routing on [Pawly AWM](https://developer.aploy.ai/skills).
+Try the live action map: **[https://developer.aploy.ai/awm](https://developer.aploy.ai/awm)**

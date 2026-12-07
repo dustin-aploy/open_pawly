@@ -44,6 +44,7 @@ _SUBCOMMANDS = frozenset({
     "resume",
     "exec",
     "run",
+    "memory",
     "receipts",
     "agent-prompt",
 })
@@ -281,6 +282,7 @@ def build_parser() -> argparse.ArgumentParser:
         p_route = subparsers.add_parser(cmd_name, help=help_text)
         p_route.add_argument("query", help="Natural-language user goal to plan")
         p_route.add_argument("--domain", default=None, help="Optional domain hint (e.g. Commerce, Finance)")
+        p_route.add_argument("--user-id", default=None, help="Optional end-user ID to apply persistent user-aware memories & context")
         p_route.add_argument("--limit", type=int, default=5, help="Max matched steps (default: 5)")
         p_route.add_argument("--api-key", default=None, help="Optional explicit Pawly Cloud API key")
         p_route.add_argument("--cloud-url", default=None, help="Optional override Pawly Cloud URL")
@@ -296,6 +298,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ach.add_argument("--args", default="{}", help='Optional JSON object of arguments for local skill handlers')
     p_ach.add_argument("--approve", action="store_true", help="Pre-approve sensitive write actions in this run")
     p_ach.add_argument("--domain", default=None, help="Optional domain hint")
+    p_ach.add_argument("--user-id", default=None, help="Optional end-user ID to apply persistent user-aware memories & context")
     p_ach.add_argument("--limit", type=int, default=5, help="Max matched steps (default: 5)")
     p_ach.add_argument("--api-key", default=None, help="Optional explicit Pawly Cloud API key")
     p_ach.add_argument("--cloud-url", default=None, help="Optional override Pawly Cloud URL")
@@ -321,6 +324,18 @@ def build_parser() -> argparse.ArgumentParser:
         p_run.add_argument("--approve", action="store_true", help="Explicitly approve sensitive write actions")
         p_run.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
         p_run.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+
+    # pawly memory
+    p_mem = subparsers.add_parser("memory", help="Manage persistent per-user memories in Pawly Cloud for user-aware routing")
+    p_mem.add_argument("action", choices=["list", "set", "delete", "clear"], help="Memory operation")
+    p_mem.add_argument("--user-id", required=True, help="End-user ID (e.g. usr_alice)")
+    p_mem.add_argument("--key", default="", help="Memory key (e.g. preferred_channel, budget_usd)")
+    p_mem.add_argument("--value", default="", help="Memory value for `set`")
+    p_mem.add_argument("--category", default="preference", help="Memory category (default: preference)")
+    p_mem.add_argument("--memory-id", default="", help="Specific memory ID for `delete`")
+    p_mem.add_argument("--api-key", default=None, help="Optional explicit Pawly Cloud API key")
+    p_mem.add_argument("--cloud-url", default=None, help="Optional override Pawly Cloud URL")
+    p_mem.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 
     # pawly receipts
     p_rec = subparsers.add_parser("receipts", help="Inspect recent local routing & execution receipts")
@@ -620,6 +635,7 @@ def _cmd_route(args: argparse.Namespace) -> int:
         domain=args.domain,
         api_key=args.api_key,
         cloud_url=args.cloud_url,
+        user_id=args.user_id,
     )
     gate_rc = _handle_gate_statuses(result, as_json=args.json)
     if gate_rc is not None:
@@ -634,6 +650,11 @@ def _cmd_route(args: argparse.Namespace) -> int:
         f"Goal: {result['query']}",
         f"Engine: {mode_banner} | Status: {status} | Confidence: {pct}% | Latency: {result['latency_ms']} ms | Est. LLM savings: {savings}",
     ]
+    uctx = result.get("user_context_applied")
+    if isinstance(uctx, dict) and uctx.get("user_id"):
+        lines.append(
+            f"User Context: {uctx['user_id']} ({uctx.get('memories_count', 0)} memories, {uctx.get('choices_count', 0)} choices, {uctx.get('connected_accounts_count', 0)} connected accounts)"
+        )
     if result.get("assistant_reply"):
         lines.append(f"Summary: {result['assistant_reply']}")
 
@@ -669,6 +690,7 @@ def _cmd_achieve(args: argparse.Namespace) -> int:
         approved=args.approve,
         domain=args.domain,
         limit=args.limit,
+        user_id=args.user_id,
     )
     payload = res.to_dict()
     if res.status in {"login_required", "payment_required"}:
@@ -738,6 +760,24 @@ def _cmd_exec(args: argparse.Namespace) -> int:
         json.dumps(result["result"], indent=2, ensure_ascii=False),
         f"Receipt: {result['receipt_path']}",
     ]
+    _emit(result, as_json=args.json, human_lines=lines)
+    return 0
+
+
+def _cmd_memory(args: argparse.Namespace) -> int:
+    app = PawlyApp(api_key=args.api_key, cloud_url=args.cloud_url)
+    if args.action == "list":
+        result = app.memories(args.user_id)
+    elif args.action == "set":
+        result = app.remember(args.user_id, args.key, args.value, category=args.category)
+    elif args.action == "clear":
+        result = app.forget(args.user_id, clear_all=True)
+    else:
+        result = app.forget(args.user_id, key=args.key, memory_id=args.memory_id)
+    memories = result.get("memories") or []
+    lines = [f"User Memory ({args.user_id}) — action: {args.action} | {len(memories)} active memor{'y' if len(memories) == 1 else 'ies'}"]
+    for item in memories:
+        lines.append(f"  - {item.get('key')}: {item.get('value')} ({item.get('category', 'preference')})")
     _emit(result, as_json=args.json, human_lines=lines)
     return 0
 
@@ -824,6 +864,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_resume(args)
         if args.command in {"exec", "run"}:
             return _cmd_exec(args)
+        if args.command == "memory":
+            return _cmd_memory(args)
         if args.command == "receipts":
             return _cmd_receipts(args)
         if args.command == "agent-prompt":

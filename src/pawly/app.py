@@ -193,6 +193,7 @@ class PawlyApp:
         domain: str | None = None,
         limit: int = 5,
         requires_paid_skill: bool = False,
+        user_id: str | None = None,
     ) -> dict[str, Any]:
         """Plan a goal using Pawly Cloud AWM (schema-only, dry-run without side effects)."""
         return self.registry.route(
@@ -202,7 +203,48 @@ class PawlyApp:
             api_key=self.api_key,
             cloud_url=self.cloud_url,
             requires_paid_skill=requires_paid_skill,
+            user_id=user_id,
             client=self._client,
+        )
+
+    def _cloud_client(self) -> CloudAWMClient:
+        return self._client or CloudAWMClient(api_key=self.api_key, cloud_url=self.cloud_url)
+
+    def remember(
+        self,
+        user_id: str,
+        key: str,
+        value: Any,
+        *,
+        category: str = "preference",
+    ) -> dict[str, Any]:
+        """Persist a per-user preference/memory in Pawly Cloud for user-aware AWM routing."""
+        return self._cloud_client().manage_memory(
+            action="set",
+            user_id=user_id,
+            key=key,
+            value=value,
+            category=category,
+        )
+
+    def memories(self, user_id: str) -> dict[str, Any]:
+        """Fetch persistent per-user memories, choices, and connected account summaries from Pawly Cloud."""
+        return self._cloud_client().manage_memory(action="list", user_id=user_id)
+
+    def forget(
+        self,
+        user_id: str,
+        *,
+        key: str = "",
+        memory_id: str = "",
+        clear_all: bool = False,
+    ) -> dict[str, Any]:
+        """Delete one or all persistent memories for a user in Pawly Cloud."""
+        return self._cloud_client().manage_memory(
+            action="clear" if clear_all else "delete",
+            user_id=user_id,
+            key=key,
+            memory_id=memory_id,
         )
 
     def _save_run_state(self, run_id: str, state: dict[str, Any]) -> None:
@@ -224,10 +266,17 @@ class PawlyApp:
         domain: str | None = None,
         limit: int = 5,
         requires_paid_skill: bool = False,
+        user_id: str | None = None,
     ) -> AchieveResult:
         """End-to-end production execution: Cloud AWM plans -> local safe reads run -> writes pause for approval."""
         run_id = f"run_{uuid.uuid4().hex[:12]}"
-        plan = self.route(goal, domain=domain, limit=limit, requires_paid_skill=requires_paid_skill)
+        plan = self.route(
+            goal,
+            domain=domain,
+            limit=limit,
+            requires_paid_skill=requires_paid_skill,
+            user_id=user_id,
+        )
         plan_status = str(plan.get("status") or "ready")
         receipt_path = str(plan.get("receipt_path") or self.registry.receipts_path.resolve())
 

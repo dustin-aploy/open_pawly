@@ -5,8 +5,8 @@ backend-path = ["."]
 
 [project]
 name = "pawly"
-version = "0.4.0"
-description = "Open Pawly SDK & CLI — Cloud Brain (Pawly AWM), Local Hands (multi-spec local skill execution, zero source upload)."
+version = "0.4.1"
+description = "Pawly — route, guard, and audit AI agent skills with up to 80% lower LLM cost and zero source upload."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -27,6 +27,6 @@ pawly = "pawly.cli:main"
 dev = ["pytest>=8"]
 
 [project.urls]
-Homepage = "https://developer.aploy.ai/skills"
+Homepage = "https://developer.aploy.ai/awm"
 Repository = "https://github.com/dustin-aploy/open_pawly"
 Issues = "https://github.com/dustin-aploy/open_pawly/issues"

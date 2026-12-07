@@ -258,6 +258,7 @@ class CloudAWMClient:
         domain: str | None = None,
         limit: int = 5,
         requires_paid_skill: bool = False,
+        user_id: str | None = None,
     ) -> dict[str, Any]:
         """Send ONLY lightweight skill metadata schemas + user goal to Pawly Cloud AWM."""
         schema_only_skills = [
@@ -286,11 +287,13 @@ class CloudAWMClient:
             "skills": schema_only_skills,
             "requires_paid_skill": bool(requires_paid_skill),
         }
+        if user_id and str(user_id).strip():
+            payload["user_id"] = str(user_id).strip()
 
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "open-pawly-cli/0.4.0",
+            "User-Agent": "open-pawly-cli/0.4.1",
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -349,6 +352,69 @@ class CloudAWMClient:
         except urllib_error.URLError as exc:
             raise CloudAWMError(
                 f"Could not reach Pawly Cloud AWM at {url}: {exc.reason}",
+                status_code=0,
+                code="network_error",
+            ) from exc
+
+    def manage_memory(
+        self,
+        *,
+        action: str,
+        user_id: str,
+        key: str = "",
+        value: Any = "",
+        category: str = "preference",
+        memory_id: str = "",
+    ) -> dict[str, Any]:
+        """Manage persistent per-user routing memories in Pawly Cloud (API-key authenticated)."""
+        if not self.api_key:
+            raise CloudAWMError(
+                "Persistent per-user memory requires a Pawly API key. Run `pawly login` first.",
+                status_code=401,
+                code="api_key_required",
+                login_url=f"{self.cloud_url}/pawly/cli-auth",
+            )
+        url = f"{self.cloud_url}/api/pawly/cli/memory"
+        payload = {
+            "action": action,
+            "user_id": user_id,
+            "key": key,
+            "value": value,
+            "category": category,
+            "memory_id": memory_id,
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "open-pawly-cli/0.4.1",
+            "Authorization": f"Bearer {self.api_key}",
+            "X-Pawly-Key": self.api_key,
+        }
+        req = urllib_request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib_request.urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw else {"ok": True}
+        except urllib_error.HTTPError as exc:
+            body_text = exc.read().decode("utf-8", errors="ignore")
+            try:
+                err_data = json.loads(body_text) if body_text else {}
+            except json.JSONDecodeError:
+                err_data = {}
+            raise CloudAWMError(
+                str(err_data.get("message") or err_data.get("detail") or body_text or f"HTTP {exc.code}"),
+                status_code=exc.code,
+                code=str(err_data.get("error") or f"http_{exc.code}"),
+                login_url=str(err_data.get("login_url") or f"{self.cloud_url}/pawly/cli-auth"),
+            ) from exc
+        except urllib_error.URLError as exc:
+            raise CloudAWMError(
+                f"Could not reach Pawly Cloud at {url}: {exc.reason}",
                 status_code=0,
                 code="network_error",
             ) from exc
