@@ -1,12 +1,13 @@
-"""Zero-upload local Skill Registry, @pawly.skill SDK decorator, and local AWM router.
+"""Local Multi-Spec Skill Registry, @pawly.skill SDK decorator, and Cloud AWM client bridge.
 
-Everything runs 100% locally on disk (default `.pawly/`):
-  - Auto-discovers Python `@pawly.skill` functions (via safe AST parsing—no untrusted exec),
-    MCP tool JSON, OpenAPI JSON, SKILL.md workflows, Pawprint YAML, and policy docs.
-  - Routes natural-language goals in milliseconds with temperature-calibrated confidence
-    and deterministic safety handoff gates for sensitive write actions.
-  - Executes local Python skill handlers under local safety boundaries and appends
-    auditable JSONL receipts to `.pawly/receipts.jsonl`.
+Cloud Brain, Local Hands:
+  - Parses & registers local Python `@pawly.skill` functions (safe AST parsing),
+    MCP tool JSON, OpenAPI 3.1 JSON, `SKILL.md` workflows, Pawprint YAML, and policy docs
+    into `.pawly/registry.json` with zero source upload.
+  - Routes natural-language goals via Pawly Cloud AWM (sending ONLY lightweight tool
+    schemas, never source code or credentials).
+  - Executes local Python skill handlers under local safety handoff boundaries and
+    writes auditable JSONL receipts to `.pawly/receipts.jsonl`.
 """
 
 from __future__ import annotations
@@ -18,11 +19,12 @@ from hashlib import sha256
 import importlib.util
 import inspect
 import json
-import math
 from pathlib import Path
 import re
 from time import perf_counter
 from typing import Any, Callable, TypeVar
+
+from .cloud_client import CloudAWMClient, TrialLimitReachedError
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -688,105 +690,74 @@ class LocalRegistry:
             return True
         return False
 
-    def try_query(self, query: str, *, limit: int = 5) -> dict[str, Any]:
-        """Run local millisecond AWM-style routing over registered skills with calibrated confidence."""
+    def try_query(
+        self,
+        query: str,
+        *,
+        limit: int = 5,
+        domain: str | None = None,
+        api_key: str | None = None,
+        cloud_url: str | None = None,
+        client: CloudAWMClient | None = None,
+    ) -> dict[str, Any]:
+        """Route a natural-language goal using Pawly Cloud AWM (schema-only, zero source upload).
+
+        Includes 3 free anonymous cloud AWM trial calls per device; run `pawly login`
+        to save a free Pawly Cloud API key for continued access.
+        """
         t0 = perf_counter()
-        raw_q_tokens = [t for t in _TOKEN_RE.findall(query.lower()) if len(t) >= 2 and t not in _STOPWORDS]
-        expanded_q_tokens: list[tuple[str, float]] = [(t, 1.0) for t in raw_q_tokens]
-        for t in raw_q_tokens:
-            for syn in _SYNONYMS.get(t, ()):
-                if syn not in raw_q_tokens:
-                    expanded_q_tokens.append((syn, 0.75))
-        if "$" in query:
-            expanded_q_tokens.append(("price", 0.75))
         skills = self.list_skills()
+        schema_payloads = [rec.to_dict() for rec in skills]
+        awm_client = client or CloudAWMClient(api_key=api_key, cloud_url=cloud_url)
 
-        if not skills:
-            return {
+        try:
+            result = awm_client.route(query, schema_payloads, domain=domain, limit=limit)
+        except TrialLimitReachedError as exc:
+            latency_ms = max(1, round((perf_counter() - t0) * 1000))
+            payload = {
                 "query": query,
-                "status": "empty_registry",
+                "status": "login_required",
+                "error": "trial_limit_reached",
+                "message": str(exc),
+                "login_url": exc.login_url,
+                "trial_used": exc.trial_used,
+                "trial_limit": exc.trial_limit,
+                "trial_remaining": 0,
                 "confidence": 0.0,
-                "latency_ms": max(1, round((perf_counter() - t0) * 1000)),
+                "latency_ms": latency_ms,
                 "steps": [],
-                "message": "No local skills registered yet. Run `pawly register <path>` or decorate functions with `@pawly.skill`.",
+                "receipt_path": str(self.receipts_path.resolve()),
             }
+            self._append_receipt(
+                {
+                    "kind": "cloud_awm_route",
+                    "timestamp": _now_iso(),
+                    "query": query,
+                    "status": "login_required",
+                    "auth_mode": "trial_exhausted",
+                    "latency_ms": latency_ms,
+                }
+            )
+            return payload
 
-        # Compute simple IDF across registered local skills
-        doc_freq: dict[str, int] = {}
-        skill_tokens: dict[str, set[str]] = {}
-        for rec in skills:
-            toks = set(_TOKEN_RE.findall(f"{rec.name} {rec.label} {rec.domain} {rec.description}".lower()))
-            skill_tokens[rec.name] = toks
-            for tok in toks:
-                doc_freq[tok] = doc_freq.get(tok, 0) + 1
-
-        total_docs = max(1, len(skills))
-        scored: list[tuple[float, LocalSkillRecord]] = []
-        for rec in skills:
-            toks = skill_tokens[rec.name]
-            score = 0.0
-            for qt, weight in expanded_q_tokens:
-                if qt in toks:
-                    idf = math.log(1.0 + total_docs / (doc_freq.get(qt, 1) + 1.0))
-                    score += (1.5 + idf) * weight
-                elif any(qt in dt or dt in qt for dt in toks if len(dt) >= 4 and len(qt) >= 4):
-                    score += 0.7 * weight
-            if rec.label.lower() in query.lower():
-                score += 4.0
-            if score > 0.0:
-                scored.append((score, rec))
-
-        scored.sort(key=lambda x: (-x[0], 0 if x[1].operation == "read" else 1, x[1].name))
-        selected = scored[:limit]
-
-        # Order matched steps naturally: knowledge/read first -> write -> handoff last
-        op_order = {"knowledge": 0, "read": 1, "write": 2}
-        selected.sort(key=lambda x: (1 if x[1].requires_handoff else 0, op_order.get(x[1].operation, 1), -x[0]))
-
-        top_score = max((s for s, _ in selected), default=0.0)
-        has_handoff = any(rec.requires_handoff for _, rec in selected)
-        if not selected:
-            confidence = 0.25
-            status = "no_match"
-        else:
-            # Calibrated probability from score margin via Pawly AWM temperature
-            logit = min(3.2, -0.3 + top_score * 0.65)
-            confidence = round(max(0.45, min(0.98, 1.0 / (1.0 + math.exp(-logit / _T_GATE)))), 2)
-            status = "handoff_required" if has_handoff else "ready"
-
-        steps = []
-        for idx, (sc, rec) in enumerate(selected, start=1):
-            step_conf = round(max(0.45, min(0.99, 1.0 / (1.0 + math.exp(-(sc * 0.7) / _T_ACTION)))), 2)
-            steps.append({
-                "step": idx,
-                "skill": rec.name,
-                "label": rec.label,
-                "domain": rec.domain,
-                "operation": rec.operation,
-                "confidence": step_conf,
-                "requires_handoff": rec.requires_handoff,
-                "handoff_reason": rec.handoff_reason,
-                "source_path": rec.source_path,
-            })
-
-        latency_ms = max(1, round((perf_counter() - t0) * 1000))
+        latency_ms = int(result.get("latency_ms") or max(1, round((perf_counter() - t0) * 1000)))
+        steps = list(result.get("steps") or [])
         receipt = {
-            "kind": "local_route",
+            "kind": "cloud_awm_route",
             "timestamp": _now_iso(),
             "query": query,
-            "status": status,
-            "confidence": confidence,
+            "status": str(result.get("status") or "ready"),
+            "engine": str(result.get("engine") or "pawly-awm-cloud"),
+            "auth_mode": str(result.get("auth_mode") or "trial"),
+            "confidence": float(result.get("confidence") or 0.0),
             "latency_ms": latency_ms,
-            "matched_skills": [s["skill"] for s in steps],
+            "matched_skills": [str(s.get("skill") or "") for s in steps if isinstance(s, dict)],
         }
         self._append_receipt(receipt)
 
         return {
-            "query": query,
-            "status": status,
-            "confidence": confidence,
+            **result,
             "latency_ms": latency_ms,
-            "steps": steps,
             "receipt_path": str(self.receipts_path.resolve()),
         }
 

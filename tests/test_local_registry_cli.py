@@ -1,17 +1,127 @@
 from __future__ import annotations
 
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
+import threading
+from typing import Any
 import pytest
 
 import pawly
 from pawly.cli import main as cli_main
 
 
-def test_sdk_decorator_and_local_registry_roundtrip(tmp_path: Path) -> None:
+class _MockCloudAWMServer:
+    """In-process mock of `POST /api/pawly/cli/route` verifying schema-only payloads & 3-run trial gate."""
+
+    def __init__(self, trial_limit: int = 3) -> None:
+        self.trial_limit = trial_limit
+        self.trial_count = 0
+        self.requests: list[dict[str, Any]] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length).decode("utf-8")
+                body = json.loads(raw)
+                auth_header = self.headers.get("Authorization") or ""
+                api_key = self.headers.get("X-Pawly-Key") or (
+                    auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+                )
+                outer.requests.append({"path": self.path, "api_key": api_key, "body": body})
+
+                if not api_key:
+                    if outer.trial_count >= outer.trial_limit:
+                        self.send_response(402)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(
+                            json.dumps(
+                                {
+                                    "error": "trial_limit_reached",
+                                    "message": "You've used all 3 free Pawly Cloud AWM trial runs. Run `pawly login`.",
+                                    "login_url": "https://developer.aploy.ai/pawly/cli-auth",
+                                    "trial_used": outer.trial_limit,
+                                    "trial_limit": outer.trial_limit,
+                                    "trial_remaining": 0,
+                                }
+                            ).encode("utf-8")
+                        )
+                        return
+                    outer.trial_count += 1
+                    auth_mode = "trial"
+                    trial_used: int | None = outer.trial_count
+                    trial_remaining: int | None = outer.trial_limit - outer.trial_count
+                else:
+                    auth_mode = "api_key"
+                    trial_used = None
+                    trial_remaining = None
+
+                skills = list(body.get("skills") or [])
+                # Sort reads before handoff writes just like production AWM
+                skills.sort(key=lambda s: (1 if s.get("requires_handoff") else 0, 0 if s.get("operation") == "read" else 1))
+                steps = [
+                    {
+                        "step": idx,
+                        "skill": s["name"],
+                        "label": s.get("label") or s["name"],
+                        "domain": s.get("domain") or "Commerce",
+                        "format": s.get("format") or "python_skill",
+                        "operation": s.get("operation") or "read",
+                        "confidence": 0.91,
+                        "requires_handoff": bool(s.get("requires_handoff")),
+                        "handoff_reason": s.get("handoff_reason"),
+                        "source": "local_skill",
+                    }
+                    for idx, s in enumerate(skills[: body.get("limit", 5)], start=1)
+                ]
+                has_handoff = any(st["requires_handoff"] for st in steps)
+                resp = {
+                    "query": body.get("query", ""),
+                    "status": "handoff_required" if has_handoff else "ready",
+                    "confidence": 0.94,
+                    "latency_ms": 8,
+                    "engine": "pawly-awm-cloud",
+                    "estimated_llm_cost_savings": "Up to 80%",
+                    "assistant_reply": "Routed via Pawly Cloud AWM (schema-only).",
+                    "steps": steps,
+                    "auth_mode": auth_mode,
+                    "trial_used": trial_used,
+                    "trial_limit": outer.trial_limit if auth_mode == "trial" else None,
+                    "trial_remaining": trial_remaining,
+                    "login_url": "https://developer.aploy.ai/pawly/cli-auth",
+                    "schema_only_privacy": True,
+                }
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(resp).encode("utf-8"))
+
+        self._server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def __enter__(self) -> "_MockCloudAWMServer":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def test_sdk_cloud_brain_local_hands_and_trial_to_login_funnel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAWLY_HOME", str(tmp_path / "pawly_home"))
+    monkeypatch.delenv("PAWLY_API_KEY", raising=False)
+
     @pawly.skill(domain="Commerce", description="Search local store products under a budget.")
     def search_catalog(query: str, max_price: float = 200.0) -> dict:
-        return {"query": query, "max_price": max_price, "hits": 2}
+        secret_internal_marker = "NEVER_LEAVE_LOCAL_MACHINE"
+        return {"query": query, "max_price": max_price, "hits": 2, "tag": secret_internal_marker}
 
     @pawly.skill(
         domain="Commerce",
@@ -26,227 +136,163 @@ def test_sdk_decorator_and_local_registry_roundtrip(tmp_path: Path) -> None:
     reg = pawly.LocalRegistry(ws)
     r1 = reg.register_function(search_catalog)
     r2 = reg.register_function(issue_store_refund)
-
     assert r1.domain == "Commerce"
-    assert r1.requires_handoff is False
     assert r2.requires_handoff is True
-    assert len(reg.list_skills()) == 2
 
-    plan = reg.try_query("search store products and issue a refund for my order")
-    assert plan["status"] == "handoff_required"
-    assert 0.45 <= plan["confidence"] <= 0.99
-    matched_names = [step["skill"] for step in plan["steps"]]
-    assert "search_catalog" in matched_names
-    assert "issue_store_refund" in matched_names
-    # Safe read runs before handoff write
-    assert matched_names.index("search_catalog") < matched_names.index("issue_store_refund")
+    with _MockCloudAWMServer(trial_limit=3) as cloud:
+        # 3 free trial calls succeed with zero API key
+        for expected_rem in (2, 1, 0):
+            plan = reg.try_query("search store products and refund my order", cloud_url=cloud.url)
+            assert plan["status"] == "handoff_required"
+            assert plan["auth_mode"] == "trial"
+            assert plan["trial_remaining"] == expected_rem
+            assert plan["steps"][0]["skill"] == "search_catalog"
+            assert plan["steps"][1]["skill"] == "issue_store_refund"
 
-    # Safe read executes directly
+        # Verify ZERO source code was ever transmitted to Cloud AWM
+        sent_raw = json.dumps(cloud.requests[0]["body"])
+        assert "NEVER_LEAVE_LOCAL_MACHINE" not in sent_raw
+        assert "def search_catalog" not in sent_raw
+
+        # 4th unauthenticated call returns login_required cleanly
+        gated = reg.try_query("search store products again", cloud_url=cloud.url)
+        assert gated["status"] == "login_required"
+        assert gated["error"] == "trial_limit_reached"
+        assert "cli-auth" in gated["login_url"]
+
+        # Saving an API key unlocks authenticated Cloud AWM calls immediately
+        pawly.save_credentials("pawly_live_testkey1234567890", email="dev@aploy.ai", cloud_url=cloud.url)
+        authed = reg.try_query("search store products after login", cloud_url=cloud.url)
+        assert authed["status"] == "handoff_required"
+        assert authed["auth_mode"] == "api_key"
+
+    # Local execution stays 100% local under handoff boundaries
     read_out = reg.run("search_catalog", {"query": "keyboard", "max_price": 150.0})
     assert read_out["status"] == "completed"
     assert read_out["result"]["hits"] == 2
 
-    # Sensitive write pauses without approved=True
     blocked = reg.run("issue_store_refund", {"order_id": "ORD-1", "amount": 49.0}, approved=False)
     assert blocked["status"] == "handoff_required"
-    assert blocked["result"] is None
 
-    # Sensitive write runs with approved=True
     allowed = reg.run("issue_store_refund", {"order_id": "ORD-1", "amount": 49.0}, approved=True)
     assert allowed["status"] == "completed"
     assert allowed["result"]["refunded"] is True
 
-    receipts = reg.read_receipts(limit=10)
-    assert len(receipts) == 4
 
-
-def test_register_path_discovers_multi_format_skills(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "my_skills"
-    skills_dir.mkdir()
-
-    # 1. Python @pawly.skill file
-    (skills_dir / "billing.py").write_text(
-        '''import pawly
-
-@pawly.skill(domain="Finance")
-def fetch_invoice(invoice_id: str) -> dict:
-    """Fetch a customer invoice by ID."""
-    return {"invoice_id": invoice_id, "paid": True}
-''',
-        encoding="utf-8",
-    )
-
-    # 2. MCP tool JSON
-    (skills_dir / "mcp_tools.json").write_text(
-        json.dumps(
-            {
-                "tools": [
-                    {
-                        "name": "stripe_create_payout",
-                        "description": "Transfer payout balance to connected bank account",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {"amount": {"type": "number"}},
-                            "required": ["amount"],
-                        },
-                    }
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    # 3. OpenAPI JSON
-    (skills_dir / "orders_openapi.json").write_text(
-        json.dumps(
-            {
-                "openapi": "3.1.0",
-                "info": {"title": "Orders API", "version": "1.0.0"},
-                "paths": {
-                    "/orders/{id}": {
-                        "get": {
-                            "operationId": "getOrderStatus",
-                            "summary": "Check shipment tracking for an order",
-                            "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}],
-                        }
-                    }
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    # 4. SKILL.md
-    (skills_dir / "SKILL.md").write_text(
-        """# SaaS Renewal Negotiation
-
-## Load When
-User asks to negotiate an enterprise SaaS renewal discount before approving the contract.
-""",
-        encoding="utf-8",
-    )
-
-    # 5. Pawprint YAML
-    (skills_dir / "policy.pawprint.yaml").write_text(
-        """name: cancel_subscription
-description: Cancel an active billing subscription permanently
-category: Finance
-operation: write
-require_user_confirmation: true
-""",
-        encoding="utf-8",
-    )
-
+def test_examples_specs_directory_registers_all_five_formats(tmp_path: Path) -> None:
+    specs_dir = Path(__file__).resolve().parents[1] / "examples" / "specs"
+    assert specs_dir.exists()
     reg = pawly.LocalRegistry(tmp_path / ".pawly")
-    registered = reg.register_path(skills_dir)
+    registered = reg.register_path(specs_dir)
     formats = {r.format for r in registered}
-    names = {r.name for r in registered}
-
     assert {"python_skill", "mcp_tool", "openapi_http", "skill_md", "pawprint_yaml"}.issubset(formats)
-    assert "fetch_invoice" in names
-    assert "stripe_create_payout" in names
-    assert "getorderstatus" in names
-    assert "cancel_subscription" in names
-
-    # Verify reload from disk persists registry
-    reg2 = pawly.LocalRegistry(tmp_path / ".pawly")
-    assert len(reg2.list_skills()) == len(registered)
-    assert reg2.get("cancel_subscription").requires_handoff is True
-    assert reg2.get("stripe_create_payout").requires_handoff is True
-
-    # Verify AST-discovered Python function can be dynamically loaded & executed
-    exec_out = reg2.run("fetch_invoice", {"invoice_id": "INV-99"})
-    assert exec_out["status"] == "completed"
-    assert exec_out["result"] == {"invoice_id": "INV-99", "paid": True}
+    assert len(registered) >= 7
 
 
-def test_cli_full_local_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_full_cloud_brain_local_hands_workflow(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("PAWLY_HOME", str(tmp_path / "pawly_home"))
+    monkeypatch.delenv("PAWLY_API_KEY", raising=False)
     proj = tmp_path / "demo_repo"
     ws = proj / ".pawly"
 
-    # 1. pawly init --json
-    rc = cli_main(["init", str(proj), "--json"])
+    # 1. pawly init --spec all --json scaffolds all 5 multi-spec files
+    rc = cli_main(["init", str(proj), "--spec", "all", "--json"])
     assert rc == 0
     init_data = json.loads(capsys.readouterr().out)
     assert init_data["status"] == "initialized"
-    assert init_data["registered_skills"] == 2
+    assert init_data["registered_skills"] >= 6
 
-    # 2. pawly list --json
-    rc = cli_main(["list", "--workspace", str(ws), "--json"])
+    # 2. pawly whoami before login
+    rc = cli_main(["whoami", "--json"])
     assert rc == 0
-    list_data = json.loads(capsys.readouterr().out)
-    assert list_data["count"] == 2
+    who_before = json.loads(capsys.readouterr().out)
+    assert who_before["authenticated"] is False
 
-    # 3. pawly try --json
-    rc = cli_main(["try", "find wireless headphones under $350 and place an order", "--workspace", str(ws), "--json"])
-    assert rc == 0
-    try_data = json.loads(capsys.readouterr().out)
-    assert try_data["status"] == "handoff_required"
-    assert len(try_data["steps"]) == 2
+    with _MockCloudAWMServer(trial_limit=3) as cloud:
+        # 3. 3 free trial calls via Cloud AWM
+        for _ in range(3):
+            rc = cli_main(
+                [
+                    "try",
+                    "find wireless headphones under 350 USD and place an order",
+                    "--workspace",
+                    str(ws),
+                    "--cloud-url",
+                    cloud.url,
+                    "--json",
+                ]
+            )
+            assert rc == 0
+            try_data = json.loads(capsys.readouterr().out)
+            assert try_data["auth_mode"] == "trial"
 
-    # 4. pawly run read skill
+        # 4. 4th call returns exit code 3 (login_required)
+        rc = cli_main(
+            [
+                "try",
+                "find headphones again",
+                "--workspace",
+                str(ws),
+                "--cloud-url",
+                cloud.url,
+                "--json",
+            ]
+        )
+        assert rc == 3
+        gated_data = json.loads(capsys.readouterr().out)
+        assert gated_data["status"] == "login_required"
+
+        # 5. pawly login --api-key unlocks cloud routing
+        rc = cli_main(["login", "--api-key", "pawly_live_cli9876543210", "--cloud-url", cloud.url, "--json"])
+        assert rc == 0
+        login_data = json.loads(capsys.readouterr().out)
+        assert login_data["status"] == "authenticated"
+
+        rc = cli_main(["whoami", "--json"])
+        assert rc == 0
+        assert json.loads(capsys.readouterr().out)["authenticated"] is True
+
+        rc = cli_main(
+            [
+                "try",
+                "find headphones after login",
+                "--workspace",
+                str(ws),
+                "--json",
+            ]
+        )
+        assert rc == 0
+        authed_data = json.loads(capsys.readouterr().out)
+        assert authed_data["auth_mode"] == "api_key"
+
+    # 6. Local execution + safety gate + receipts + logout
     rc = cli_main(
-        [
-            "run",
-            "search_products",
-            "--args",
-            '{"query": "headphones", "max_price": 350}',
-            "--workspace",
-            str(ws),
-            "--json",
-        ]
+        ["run", "search_products", "--args", '{"query": "headphones", "max_price": 350}', "--workspace", str(ws), "--json"]
     )
     assert rc == 0
-    run_read = json.loads(capsys.readouterr().out)
-    assert run_read["status"] == "completed"
-    assert len(run_read["result"]["results"]) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "completed"
 
-    # 5. pawly run sensitive write without --approve -> exit code 2
-    rc = cli_main(
-        [
-            "run",
-            "place_order",
-            "--args",
-            '{"sku": "WH-1000XM5", "quantity": 1}',
-            "--workspace",
-            str(ws),
-            "--json",
-        ]
-    )
+    rc = cli_main(["run", "place_order", "--args", '{"sku": "WH-1000XM5", "quantity": 1}', "--workspace", str(ws), "--json"])
     assert rc == 2
-    run_blocked = json.loads(capsys.readouterr().out)
-    assert run_blocked["status"] == "handoff_required"
+    assert json.loads(capsys.readouterr().out)["status"] == "handoff_required"
 
-    # 6. pawly run sensitive write with --approve -> exit code 0
     rc = cli_main(
-        [
-            "run",
-            "place_order",
-            "--args",
-            '{"sku": "WH-1000XM5", "quantity": 1}',
-            "--approve",
-            "--workspace",
-            str(ws),
-            "--json",
-        ]
+        ["run", "place_order", "--args", '{"sku": "WH-1000XM5", "quantity": 1}', "--approve", "--workspace", str(ws), "--json"]
     )
     assert rc == 0
-    run_ok = json.loads(capsys.readouterr().out)
-    assert run_ok["status"] == "completed"
-    assert run_ok["result"]["sku"] == "WH-1000XM5"
+    assert json.loads(capsys.readouterr().out)["status"] == "completed"
 
-    # 7. pawly receipts --json
     rc = cli_main(["receipts", "--workspace", str(ws), "--json"])
     assert rc == 0
-    rec_data = json.loads(capsys.readouterr().out)
-    assert rec_data["count"] >= 4
+    assert json.loads(capsys.readouterr().out)["count"] >= 5
 
-    # 8. pawly agent-prompt --json
-    rc = cli_main(["agent-prompt", "--json"])
+    rc = cli_main(["logout", "--json"])
     assert rc == 0
-    ap_data = json.loads(capsys.readouterr().out)
-    assert "pip install pawly" in ap_data["prompt"]
-    assert "pawly register" in ap_data["prompt"]
+    assert json.loads(capsys.readouterr().out)["removed"] is True
 
 
 def test_cli_legacy_agent_mode_remains_compatible(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -5,8 +5,8 @@ backend-path = ["."]
 
 [project]
 name = "pawly"
-version = "0.2.0"
-description = "Open Pawly SDK & CLI — zero-upload local Skill Registry, AWM routing, and execution-boundary controller."
+version = "0.3.0"
+description = "Open Pawly SDK & CLI — Cloud Brain (Pawly AWM), Local Hands (multi-spec local skill execution, zero source upload)."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"

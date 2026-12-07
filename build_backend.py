@@ -33,7 +33,7 @@ def _metadata_text() -> str:
         "Metadata-Version: 2.1",
         f"Name: {PROJECT_NAME}",
         f"Version: {VERSION}",
-        "Summary: Open Pawly SDK & CLI — zero-upload local Skill Registry, AWM routing, and execution-boundary controller.",
+        "Summary: Open Pawly SDK & CLI — Cloud Brain (Pawly AWM), Local Hands (multi-spec local skill execution, zero source upload).",
         "Home-page: https://developer.aploy.ai/skills",
         "Author: Aploy Pawly Contributors",
         "Project-URL: Homepage, https://developer.aploy.ai/skills",

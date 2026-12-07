@@ -1,0 +1,28 @@
+{
+  "tools": [
+    {
+      "name": "stripe_list_invoices",
+      "description": "Read recent customer billing invoices and payment status from Stripe",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "customer_id": { "type": "string", "description": "Stripe customer ID" },
+          "limit": { "type": "integer", "description": "Maximum invoices to return" }
+        },
+        "required": ["customer_id"]
+      }
+    },
+    {
+      "name": "stripe_issue_refund",
+      "description": "Issue a refund for a Stripe charge (irreversible financial write action)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "charge_id": { "type": "string", "description": "Stripe charge ID to refund" },
+          "amount_cents": { "type": "integer", "description": "Refund amount in cents" }
+        },
+        "required": ["charge_id"]
+      }
+    }
+  ]
+}

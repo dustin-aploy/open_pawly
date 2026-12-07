@@ -5,7 +5,7 @@ from importlib.metadata import PackageNotFoundError, version as _pkg_version
 try:
     __version__ = _pkg_version("pawly")
 except PackageNotFoundError:  # pragma: no cover - source checkout fallback
-    __version__ = "0.2.0"
+    __version__ = "0.3.0"
 
 from .adapters import (
     ClaudeSkillInvocation,
@@ -100,6 +100,16 @@ from .protected_oss import ProtectedAuditRedactingSink, detect_extraction_attemp
 from .runtime import PawlyRuntime
 from .runtime_result import RuntimeDecisionResult
 from .skill_registry import MissingSkillRegistryError, SkillRegistry
+from .cloud_client import (
+    CloudAWMClient,
+    CloudAWMError,
+    TrialLimitReachedError,
+    clear_credentials,
+    load_credentials,
+    resolve_api_key,
+    resolve_cloud_url,
+    save_credentials,
+)
 from .local_registry import LocalRegistry, LocalSkillParam, LocalSkillRecord, skill
 from .services import AuditService, CloudConnection, PolicyService, SkillService
 from .contracts import Action, Decision, DecisionState, Intent, IntentSource, PolicyScore
@@ -122,6 +132,8 @@ __all__ = [
     "AuditSink",
     "AuditService",
     "CloudReviewer",
+    "CloudAWMClient",
+    "CloudAWMError",
     "CloudConnection",
     "CallbackApprovalNotifier",
     "ClaudeSkillInvocation",
@@ -193,6 +205,7 @@ __all__ = [
     "SkillRegistry",
     "SkillService",
     "SmartPolicyDecision",
+    "TrialLimitReachedError",
     "PROTECTED_SKILL_WARNING",
     "build_model_visible_skill_context",
     "build_default_audit_sink",
@@ -205,7 +218,12 @@ __all__ = [
     "load_pawprint_file",
     "parse_pawprint_document",
     "resolve_policy",
+    "resolve_api_key",
+    "resolve_cloud_url",
     "resolve_reviewer_backend",
+    "clear_credentials",
+    "load_credentials",
+    "save_credentials",
     "run",
     "run_actions",
     "skill",

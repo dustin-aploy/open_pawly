@@ -101,29 +101,33 @@ package named `pawprint`.
 
 ## Quickstart
 
-### Zero-Upload Local Mode (CLI & `@pawly.skill` SDK)
+### Cloud Brain, Local Hands (CLI & Multi-Spec Python SDK)
 
-Register local Python skills, MCP tool JSON, OpenAPI specs, `SKILL.md` workflows, or Pawprint YAML straight from your machine—no upload, no cloud account required:
+Open Pawly is the **local open-source client & multi-spec runtime** for **Pawly Cloud AWM**:
+
+- **Zero source upload**: all Python handler code, private prompts, and production credentials stay 100% on your machine.
+- **Multi-spec native**: register skills written as Python `@pawly.skill`, MCP JSON, OpenAPI 3.1 JSON, `SKILL.md`, or Pawprint YAML (see [`examples/specs/`](examples/specs/)).
+- **3 free Cloud AWM trial runs out of the box**: no API key required to try—then run `pawly login` (free, 3 seconds) to save your Pawly Cloud API key locally.
 
 ```bash
 pip install pawly
 
-# 1. Initialize .pawly/ and a starter @pawly.skill file
-pawly init
+# 1. Initialize .pawly/ and scaffold multi-spec starter files (Python, MCP, OpenAPI, SKILL.md, Pawprint)
+pawly init --spec all
 
-# 2. Register your own local skills folder (Python, MCP, OpenAPI, SKILL.md, YAML)
+# 2. Register your own local skills/specs folder (zero source upload)
 pawly register ./skills
 
-# 3. Try local millisecond routing + safety handoff gates
+# 3. Route natural-language goals via Pawly Cloud AWM (3 free trial calls, schema-only)
 pawly try "find wireless headphones under 350 USD and place an order"
 
-# 4. Run a local Python skill under Pawly's approval boundary
+# 4. Run your local Python skill handler under local approval boundaries + JSONL receipts
 pawly run search_products --args '{"query": "headphones", "max_price": 350}'
 pawly run place_order --args '{"sku": "WH-1000XM5", "quantity": 1}' --approve
 
-# 5. Inspect local JSONL audit receipts or print an AI coding agent setup prompt
-pawly receipts --limit 10
-pawly agent-prompt
+# 5. Claim your free Pawly Cloud API key (1-click browser auth -> ~/.pawly/credentials.json)
+pawly login
+pawly whoami
 ```
 
 Or use the Python SDK directly with `@pawly.skill` and `LocalRegistry`:
@@ -143,11 +147,12 @@ registry = pawly.LocalRegistry(".pawly")
 registry.register_function(search_products)
 registry.register_function(place_order)
 
-plan = registry.try_query("find headphones under $350 and place an order")
+# Routes via Pawly Cloud AWM (sends schema metadata only; 3 free trial calls -> `pawly login`)
+plan = registry.try_query("find headphones under 350 USD and place an order")
 print(plan["status"], plan["confidence"], [s["skill"] for s in plan["steps"]])
 ```
 
-Every CLI subcommand also accepts `--json` for Cursor, Claude Code, Codex, and CI pipelines.
+Every CLI subcommand also accepts `--json` for Cursor, Claude Code, Codex, and CI pipelines. Run `pawly agent-prompt` to print a ready-to-paste AI coding agent setup prompt.
 
 For generated Skill/action Pawprints and local `smart` decisions, see
 [`docs/smart-pawprint.md`](docs/smart-pawprint.md).
