@@ -1,35 +1,15 @@
-# Open Pawly and Pawly Cloud
+# Open Pawly and Pawly Cloud (Cloud Brain, Local Hands)
 
-**Product scope: [OSS].** Cloud is described only to explain the upgrade boundary.
+**Open Pawly** (`pip install pawly`) is the open-source CLI, multi-spec Skill Registry, and Python execution client. It runs handler code, holds local credentials, enforces sensitive-write handoff approvals, and writes `.pawly/receipts.jsonl` **100% on your machine** (zero source upload).
 
-Open Pawly is the local execution runtime. It gives an agent a declared action
-boundary, deterministic decisions, approvals, and local audit receipts.
+**Pawly Cloud** (`https://developer.aploy.ai`) is the hosted **Action World Model (AWM)** brain and production governance platform. Open Pawly sends only lightweight skill schemas (name, description, typed parameters, risk tag) to Pawly Cloud AWM for semantic multi-step planning across your local skills and 661+ verified world-model actions.
 
-Pawly Cloud is managed Action Layer infrastructure for agents serving real
-users. It is a separate product under the same Pawly brand, not an OSS feature
-bundle.
+## 3-Stage Progression
 
-Choose Cloud Starter when you want to:
+1. **Open Pawly CLI / SDK (`pip install pawly`)** — 3 free unauthenticated Cloud AWM calls out of the box, unlimited local `pawly doctor` / `pawly exec` execution, multi-spec registry (`@pawly.skill`, MCP JSON, OpenAPI 3.1, `SKILL.md`, Pawprint YAML), and local JSONL receipts.
+2. **Cloud Starter (`pawly login`, $0 · no card required)** — 50 free Cloud AWM routing calls/month, 1-click project API key, Cloud sessions, Hosted Auth, and Credential Vault basics.
+3. **Production Pay-as-you-go / Cloud Plus ($29/mo) / Cloud Pro ($99/mo)** — run `pawly billing` to bind a payment method via Stripe (**+$5 free credit**) to unlock unlimited pay-as-you-go, paid/SkillShield-protected skills, multi-account OAuth, full user context & memory, and adaptive outcome/cost optimization.
 
-- host Skills and execute them through Cloud;
-- keep resumable Cloud Sessions;
-- use Hosted Auth and the Credential Vault;
-- use basic Cloud Skill Discovery and Skill Selection; or
-- use basic Progressive Disclosure while Policy remains local.
+Credential-Verified is an optional trust verification layer on top of Cloud Plus or Cloud Pro.
 
-Cloud Plus adds production Cloud Policy, persistent User Context and Memory,
-multi-account and Developer-owned OAuth, auth-aware and user-aware routing,
-production Skill Selection, protected paid Skills, and production trace/audit.
-Cloud Pro adds adaptive outcome, cost, token, latency, reliability, fallback,
-memory-conflict, permission-escalation, and governance optimization.
-
-Credential-Verified is a trust verification layer on Cloud Plus or Cloud Pro.
-It is not a plan and does not replace the Credential Vault included in Starter.
-
-Cloud Managed Access adds qualified Managed API calls, Managed OAuth, and
-BYOK on top of that vault. Local credentials are not migrated. A provider
-Pawly has not qualified stays unavailable.
-
-Start with the [Open Pawly quickstart](../README.md#quickstart), then create a
-project in [Pawly Developer](https://developer.aploy.ai/pawly) when managed
-infrastructure is needed.
+Start with the [Open Pawly Quickstart](../README.md#quickstart) or explore live routing on [Pawly AWM](https://developer.aploy.ai/skills).

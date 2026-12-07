@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>The local, open-source Action Layer for AI agents.</strong>
+  <strong>Cloud Brain (Pawly AWM), Local Hands — the open-source CLI &amp; Python SDK for AI agents.</strong>
 </p>
 
 **One Pawly Key. Access every supported tool.**
@@ -31,11 +31,7 @@ Pawly is not another agent framework, a Skill marketplace, or an MCP
 replacement. MCP and agent frameworks can expose or propose capabilities; Open
 Pawly controls how a goal reaches registered local actions under local Policy.
 
-This repository contains Open Pawly only. It provides goal-first execution,
-local Skill registration and execution, local Policy, Session/Context/Memory
-adapter interfaces, a local Credential Provider interface, local AuditService,
-and JSONL receipts. It does not provide Skill Discovery, Skill Selection, or
-Progressive Disclosure as product capabilities.
+This repository contains **Open Pawly** — the open-source local runtime &amp; multi-spec adapter for **Pawly Cloud AWM**. Handler code, private prompts, credentials, safety approvals, and JSONL receipts stay 100% on your machine; only lightweight skill schemas reach Pawly Cloud AWM for semantic multi-step routing (3 free calls out of the box → `pawly login` unlocks 50 free Starter calls → `pawly billing` adds a card for +$5 credit).
 
 ## Why Pawly
 
@@ -58,8 +54,9 @@ Pawly packages that execution work into a small runtime:
   with the governed action, Policy result, and execution envelope.
 - **Keep your existing framework.** Insert Pawly before the tool or skill
   executor instead of rebuilding your agent loop.
-- **Stay local and extensible.** Use local adapters for Session, Context, Memory,
-  credentials, and audit without requiring a Cloud account.
+- **Keep code &amp; secrets local, route with Cloud AWM.** Handler code, credentials,
+  approval boundaries, and JSONL receipts stay on your machine—only lightweight
+  skill schemas are sent to Pawly Cloud AWM.
 
 ## Core Concepts
 
@@ -366,12 +363,9 @@ That example starts from `examples/agents/goal_first_support_agent.yaml`, binds
 the agent's real skills, creates an agent-runtime plan, and routes the support
 message through `pawly.achieve`.
 
-### Pawly Cloud
+### Pawly Cloud &amp; Pricing Tiers
 
-Open Pawly is complete as a local product and requires no Cloud account. Pawly
-Cloud is available separately for managed production infrastructure. See the
-[Pawly Cloud product page](https://developer.aploy.ai/pawly) for plan-specific
-capabilities.
+Open Pawly is the open-source CLI &amp; Python SDK client. Every new machine starts with **3 free Pawly Cloud AWM calls** (zero setup) → `pawly login` unlocks **Cloud Starter (50 free calls/month, no card required)** → `pawly billing` binds a Stripe payment method (+**$5 free credit**) for pay-as-you-go, paid SkillShield capabilities, or Cloud Plus/Pro plans. See [Pawly Pricing](https://developer.aploy.ai/pricing/agent).
 
 ### 3. Connect existing skills
 
@@ -470,8 +464,7 @@ Pawly
 Local skill executor
 ```
 
-The package intentionally has no required network service. Your application owns
-planning, credentials, and deployment; Pawly owns the local execution boundary.
+Your application owns handler execution, local credentials, and deployment; Pawly Cloud AWM provides semantic multi-step routing from lightweight schemas only, while Open Pawly enforces local safety boundaries and writes `.pawly/receipts.jsonl` on disk.
 
 ## Adapters
 
