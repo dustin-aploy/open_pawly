@@ -26,20 +26,30 @@ import webbrowser
 
 DEFAULT_CLOUD_URL = "https://developer.aploy.ai"
 DEFAULT_LOGIN_URL = f"{DEFAULT_CLOUD_URL}/pawly/cli-auth"
+DEFAULT_BILLING_URL = f"{DEFAULT_CLOUD_URL}/billing/payment-methods?from=cli&bonus=5"
 
 
 class CloudAWMError(RuntimeError):
     """Raised when Pawly Cloud AWM returns an HTTP or network error."""
 
-    def __init__(self, message: str, *, status_code: int = 0, code: str = "cloud_error", login_url: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 0,
+        code: str = "cloud_error",
+        login_url: str | None = None,
+        billing_url: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.login_url = login_url
+        self.billing_url = billing_url
 
 
 class TrialLimitReachedError(CloudAWMError):
-    """Raised when the 3 free anonymous Pawly Cloud AWM trial runs have been used."""
+    """Raised when the 3 free anonymous Pawly Cloud AWM runs have been used."""
 
     def __init__(
         self,
@@ -52,6 +62,25 @@ class TrialLimitReachedError(CloudAWMError):
         super().__init__(message, status_code=402, code="trial_limit_reached", login_url=login_url)
         self.trial_used = trial_used
         self.trial_limit = trial_limit
+
+
+class PaymentMethodRequiredError(CloudAWMError):
+    """Raised when the 50 free Starter calls are used or a paid skill requires a card on file."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        billing_url: str = DEFAULT_BILLING_URL,
+        card_bonus_usd: int = 5,
+        quota_used: int = 50,
+        quota_limit: int = 50,
+    ) -> None:
+        super().__init__(message, status_code=402, code="payment_method_required", billing_url=billing_url)
+        self.billing_url = billing_url
+        self.card_bonus_usd = card_bonus_usd
+        self.quota_used = quota_used
+        self.quota_limit = quota_limit
 
 
 def get_pawly_home() -> Path:
@@ -98,6 +127,30 @@ def load_trial_token() -> str | None:
 
 def save_trial_token(token: str) -> None:
     path = trial_token_file_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(token.strip() + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def usage_token_file_path() -> Path:
+    return get_pawly_home() / "usage_token"
+
+
+def load_usage_token() -> str | None:
+    path = usage_token_file_path()
+    try:
+        if path.exists():
+            val = path.read_text(encoding="utf-8").strip()
+            return val or None
+    except OSError:
+        return None
+    return None
+
+
+def save_usage_token(token: str) -> None:
+    path = usage_token_file_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(token.strip() + "\n", encoding="utf-8")
@@ -204,6 +257,7 @@ class CloudAWMClient:
         *,
         domain: str | None = None,
         limit: int = 5,
+        requires_paid_skill: bool = False,
     ) -> dict[str, Any]:
         """Send ONLY lightweight skill metadata schemas + user goal to Pawly Cloud AWM."""
         schema_only_skills = [
@@ -230,16 +284,20 @@ class CloudAWMClient:
             "limit": limit,
             "device_id": get_or_create_device_id(),
             "skills": schema_only_skills,
+            "requires_paid_skill": bool(requires_paid_skill),
         }
 
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "open-pawly-cli/0.3.1",
+            "User-Agent": "open-pawly-cli/0.4.0",
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
             headers["X-Pawly-Key"] = self.api_key
+            existing_usage_token = load_usage_token()
+            if existing_usage_token:
+                headers["X-Pawly-Usage-Token"] = existing_usage_token
         else:
             existing_trial_token = load_trial_token()
             if existing_trial_token:
@@ -256,8 +314,11 @@ class CloudAWMClient:
             with urllib_request.urlopen(req, timeout=self.timeout) as resp:
                 raw = resp.read().decode("utf-8")
                 parsed = json.loads(raw)
-                if not self.api_key and isinstance(parsed, dict) and isinstance(parsed.get("trial_token"), str):
-                    save_trial_token(parsed["trial_token"])
+                if isinstance(parsed, dict):
+                    if not self.api_key and isinstance(parsed.get("trial_token"), str):
+                        save_trial_token(parsed["trial_token"])
+                    if self.api_key and isinstance(parsed.get("usage_token"), str):
+                        save_usage_token(parsed["usage_token"])
                 return parsed
         except urllib_error.HTTPError as exc:
             body_text = exc.read().decode("utf-8", errors="ignore")
@@ -268,6 +329,15 @@ class CloudAWMClient:
             err_code = str(err_data.get("error") or f"http_{exc.code}")
             err_msg = str(err_data.get("message") or body_text or f"HTTP {exc.code}")
             login_url = str(err_data.get("login_url") or f"{self.cloud_url}/pawly/cli-auth")
+            billing_url = str(err_data.get("billing_url") or f"{self.cloud_url}/billing/payment-methods?from=cli&bonus=5")
+            if err_code == "payment_method_required":
+                raise PaymentMethodRequiredError(
+                    err_msg,
+                    billing_url=billing_url,
+                    card_bonus_usd=int(err_data.get("card_bonus_usd") or 5),
+                    quota_used=int(err_data.get("quota_used") or 50),
+                    quota_limit=int(err_data.get("quota_limit") or 50),
+                ) from exc
             if exc.code == 402 or err_code == "trial_limit_reached":
                 raise TrialLimitReachedError(
                     err_msg,
@@ -275,7 +345,7 @@ class CloudAWMClient:
                     trial_used=int(err_data.get("trial_used") or 3),
                     trial_limit=int(err_data.get("trial_limit") or 3),
                 ) from exc
-            raise CloudAWMError(err_msg, status_code=exc.code, code=err_code, login_url=login_url) from exc
+            raise CloudAWMError(err_msg, status_code=exc.code, code=err_code, login_url=login_url, billing_url=billing_url) from exc
         except urllib_error.URLError as exc:
             raise CloudAWMError(
                 f"Could not reach Pawly Cloud AWM at {url}: {exc.reason}",

@@ -101,58 +101,77 @@ package named `pawprint`.
 
 ## Quickstart
 
-### Cloud Brain, Local Hands (CLI & Multi-Spec Python SDK)
+### Cloud Brain, Local Hands (Production CLI & 5-Line Python SDK)
 
 Open Pawly is the **local open-source client & multi-spec runtime** for **Pawly Cloud AWM**:
 
 - **Zero source upload**: all Python handler code, private prompts, and production credentials stay 100% on your machine.
 - **Multi-spec native**: register skills written as Python `@pawly.skill`, MCP JSON, OpenAPI 3.1 JSON, `SKILL.md`, or Pawprint YAML (see [`examples/specs/`](examples/specs/)).
-- **3 free Cloud AWM trial runs out of the box**: no API key required to try—then run `pawly login` (free, 3 seconds) to save your Pawly Cloud API key locally.
+- **Smooth 3-stage onboarding**: 3 free Cloud AWM calls with zero setup → `pawly login` unlocks **50 free Starter calls** (no card required) → `pawly billing` binds a card (+**$5 free credit**) for unlimited pay-as-you-go & paid skills.
+
+#### 1. Production CLI Workflow
 
 ```bash
-pip install pawly
+pip install -U pawly
 
-# 1. Initialize .pawly/ and scaffold multi-spec starter files (Python, MCP, OpenAPI, SKILL.md, Pawprint)
+# Initialize .pawly/ and scaffold multi-spec examples (Python, MCP, OpenAPI, SKILL.md, Pawprint)
 pawly init --spec all
 
-# 2. Register your own local skills/specs folder (zero source upload)
+# Register your own local skills folder & validate against the 6-Point Skill Spec Contract
 pawly register ./skills
+pawly doctor
 
-# 3. Route natural-language goals via Pawly Cloud AWM (3 free trial calls, schema-only)
-pawly try "find wireless headphones under 350 USD and place an order"
+# Dry-run planning via Pawly Cloud AWM (schema-only, zero source upload)
+pawly route "find wireless headphones under 350 USD and place an order"
 
-# 4. Run your local Python skill handler under local approval boundaries + JSONL receipts
-pawly run search_products --args '{"query": "headphones", "max_price": 350}'
-pawly run place_order --args '{"sku": "WH-1000XM5", "quantity": 1}' --approve
+# End-to-end execution: Cloud AWM plans -> local safe reads run -> writes pause for approval
+pawly achieve "find wireless headphones under 350 USD and place an order"
+pawly resume <run_id> --approve --args '{"sku": "WH-1000XM5", "quantity": 1}'
 
-# 5. Claim your free Pawly Cloud API key (1-click browser auth -> ~/.pawly/credentials.json)
+# Unlock 50 free Starter calls (no card), or bind a card (+$5 credit) for production scale
 pawly login
-pawly whoami
+pawly billing
 ```
 
-Or use the Python SDK directly with `@pawly.skill` and `LocalRegistry`:
+#### 2. 5-Line Production Python SDK (`pawly.connect`)
 
 ```python
 import pawly
 
-@pawly.skill(domain="Commerce", description="Search local catalog by query and max price.")
+@pawly.skill(domain="Commerce", description="Search local catalog products by query and max price.")
 def search_products(query: str, max_price: float = 350.0) -> dict:
-    return {"query": query, "max_price": max_price, "results": []}
+    return {"query": query, "max_price": max_price, "results": [{"sku": "WH-1000XM5", "price": 298.0}]}
 
-@pawly.skill(domain="Commerce", operation="write", requires_handoff=True)
+@pawly.skill(
+    domain="Commerce",
+    description="Submit a checkout order for a SKU (requires user approval).",
+    operation="write",
+    requires_handoff=True,
+)
 def place_order(sku: str, quantity: int = 1) -> dict:
     return {"status": "order_submitted", "sku": sku, "quantity": quantity}
 
-registry = pawly.LocalRegistry(".pawly")
-registry.register_function(search_products)
-registry.register_function(place_order)
+# Auto-reads PAWLY_API_KEY or ~/.pawly/credentials.json; also accepts skills_dir="./skills"
+app = pawly.connect(skills=[search_products, place_order])
 
-# Routes via Pawly Cloud AWM (sends schema metadata only; 3 free trial calls -> `pawly login`)
-plan = registry.try_query("find headphones under 350 USD and place an order")
-print(plan["status"], plan["confidence"], [s["skill"] for s in plan["steps"]])
+# Cloud AWM plans -> local `search_products` executes -> pauses before `place_order`
+res = app.achieve("Find wireless headphones under 350 USD and order the cheapest one")
+if res.status == "handoff_required":
+    final = app.resume(res.run_id, approved=True, arguments={"sku": "WH-1000XM5"})
 ```
 
-Every CLI subcommand also accepts `--json` for Cursor, Claude Code, Codex, and CI pipelines. Run `pawly agent-prompt` to print a ready-to-paste AI coding agent setup prompt.
+#### 3. The 6-Point Pawly Local Skill Spec Contract
+
+Follow these 6 rules (automatically checked by `pawly doctor` and included in `pawly agent-prompt`) so Pawly Cloud AWM routes your skills with maximum accuracy:
+
+1. **Verb-noun `snake_case` names**: use `search_products`, `issue_refund`, `track_order_shipment` (never generic `run`, `helper`, `handle`).
+2. **Clear 1-sentence description**: state what the skill does, when to use it, and what it returns—this is the semantic signal routed by Pawly Cloud AWM.
+3. **Explicit typed parameters & JSON-serializable `dict` output**: annotate every parameter (`str`, `int`, `float`, `bool`, `list`, `dict`) with sensible defaults and return a plain `dict`.
+4. **Explicit `read` vs `write` + `requires_handoff=True`**: read-only queries can auto-execute; any payment, refund, cancel, send, or delete action **must** set `operation="write", requires_handoff=True` (or `require_user_confirmation: true` in Pawprint YAML).
+5. **Zero hardcoded secrets in metadata**: load API keys and DB credentials from local env vars inside handlers only—never embed secrets in descriptions or schema files.
+6. **Idempotent write handlers**: accept a stable ID (`order_id`, `charge_id`, etc.) and return a structured status dict (`{"status": "...", ...}`) for verifiable `.pawly/receipts.jsonl` audits.
+
+Every CLI subcommand accepts `--json` for Cursor, Claude Code, Codex, and CI pipelines. Run `pawly agent-prompt` to print a ready-to-paste AI coding agent prompt containing both the CLI flow and the 6-Point Skill Spec Contract.
 
 For generated Skill/action Pawprints and local `smart` decisions, see
 [`docs/smart-pawprint.md`](docs/smart-pawprint.md).

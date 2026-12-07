@@ -5,10 +5,13 @@ import json
 from pathlib import Path
 import sys
 from typing import Any
+import webbrowser
 
 from pawly import __version__
+from pawly.app import PawlyApp
 from pawly.cloud_client import (
     CloudAWMError,
+    DEFAULT_BILLING_URL,
     clear_credentials,
     credentials_file_path,
     load_credentials,
@@ -25,7 +28,25 @@ from pawly.validator.validator import SchemaValidationError
 DEFAULT_AUDIT_LOG = "pawly.audit.jsonl"
 DEFAULT_WORKSPACE = ".pawly"
 
-_SUBCOMMANDS = frozenset({"init", "login", "logout", "whoami", "register", "list", "try", "run", "receipts", "agent-prompt"})
+_SUBCOMMANDS = frozenset({
+    "init",
+    "login",
+    "logout",
+    "whoami",
+    "billing",
+    "register",
+    "list",
+    "doctor",
+    "validate",
+    "route",
+    "try",
+    "achieve",
+    "resume",
+    "exec",
+    "run",
+    "receipts",
+    "agent-prompt",
+})
 
 _SPEC_TEMPLATES: dict[str, tuple[str, str]] = {
     "python": (
@@ -123,7 +144,7 @@ category: Finance
 # SaaS Renewal Negotiator
 
 ## Load When
-User wants to audit an enterprise SaaS renewal and negotiate a contract discount before approving.
+User wants to audit an upcoming enterprise SaaS renewal and negotiate a contract discount before approving.
 """,
     ),
     "pawprint": (
@@ -140,27 +161,35 @@ inputs:
     ),
 }
 
-_AGENT_PROMPT_TEMPLATE = """You are working inside a developer repository using Open Pawly (Cloud Brain, Local Hands — zero source upload).
-Follow these exact commands to connect the developer's local specs to Pawly Cloud AWM without uploading any source code or secrets:
+_AGENT_PROMPT_TEMPLATE = """You are integrating Open Pawly (Cloud Brain: Pawly AWM, Local Hands: local execution with zero source upload).
 
-1. Ensure the latest CLI & SDK are installed:
+When writing or adapting local skills in this repository, ALWAYS follow the 6-Point Pawly Skill Spec Contract:
+  1. Verb-noun `snake_case` naming (e.g. `search_products`, `issue_refund`, `track_order_shipment` — never `helper` or `run`).
+  2. Clear 1-sentence description stating what the skill does, when to use it, and what it returns (this is the semantic signal sent to Pawly Cloud AWM).
+  3. Explicit parameter type annotations (`str`, `int`, `float`, `bool`, `list`, `dict`) with sensible defaults and a JSON-serializable `dict` return value.
+  4. Explicit safety boundary: read-only queries use `operation="read"`; financial/external/irreversible mutations MUST set `operation="write", requires_handoff=True` (or `require_user_confirmation: true` in Pawprint YAML).
+  5. Zero hardcoded secrets in descriptions or schema files — read credentials from local environment variables inside handlers only.
+  6. Idempotent write handlers returning structured status dicts (`{"status": "...", ...}`) for `.pawly/receipts.jsonl` audit trails.
+
+Run these production commands:
+1. Install or upgrade Open Pawly:
    pip install -U pawly
 
-2. Initialize a local .pawly workspace (use --spec all for Python, MCP, OpenAPI, SKILL.md, and Pawprint YAML examples):
+2. Initialize workspace & multi-spec templates (or point directly at existing tools):
    pawly init --spec all
-
-3. Register the developer's own local skills/specs folder (zero source upload):
    pawly register ./skills --json
 
-4. Route a natural-language goal using Pawly Cloud AWM (3 free trial calls included; sends ONLY lightweight tool schemas):
-   pawly try "find wireless headphones under 350 USD and place an order" --json
-   (If status is "login_required", ask the developer to run `pawly login` once to claim a free API key in 3 seconds.)
+3. Validate every local skill against the 6-Point Contract:
+   pawly doctor --json
 
-5. Execute a local Python skill handler under Pawly's local safety boundary (sensitive writes require --approve):
-   pawly run search_products --args '{"query": "headphones", "max_price": 350}' --json
-   pawly run place_order --args '{"sku": "WH-1000XM5", "quantity": 1}' --approve --json
+4. Plan (dry-run) or execute end-to-end via Pawly Cloud AWM (3 free calls without key -> `pawly login` unlocks 50 free Starter calls -> `pawly billing` binds card for +$5 credit):
+   pawly route "find wireless headphones under 350 USD and place an order" --json
+   pawly achieve "find wireless headphones under 350 USD and place an order" --json
+   (If status is "handoff_required", ask the user to confirm then run `pawly resume <run_id> --approve --json`.)
+   (If status is "login_required", ask the developer to run `pawly login` once.)
+   (If status is "payment_required", ask the developer to run `pawly billing` to bind a card and unlock $5 credit.)
 
-6. Inspect local audit receipts:
+5. Inspect local JSONL audit receipts:
    pawly receipts --limit 10 --json
 
 All handler source code, production credentials, and receipts stay 100% local on disk."""
@@ -200,7 +229,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 
     # pawly login
-    p_login = subparsers.add_parser("login", help="Connect to Pawly Cloud AWM with a free API key (1-click browser auth or --api-key)")
+    p_login = subparsers.add_parser("login", help="Connect to Pawly Cloud AWM (free Starter: 50 calls/mo, no card required)")
     p_login.add_argument("--api-key", default=None, help="Save an existing Pawly Cloud API key directly without opening a browser")
     p_login.add_argument("--cloud-url", default=None, help="Override Pawly Cloud URL (default: https://developer.aploy.ai)")
     p_login.add_argument("--no-browser", action="store_true", help="Print authorization URL instead of launching a browser automatically")
@@ -213,6 +242,12 @@ def build_parser() -> argparse.ArgumentParser:
     # pawly whoami
     p_who = subparsers.add_parser("whoami", help="Show current Pawly Cloud authentication status and endpoint")
     p_who.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+
+    # pawly billing
+    p_bill = subparsers.add_parser("billing", help="Open Stripe payment-method setup to bind a card (+$5 free Cloud AWM credit)")
+    p_bill.add_argument("--cloud-url", default=None, help="Override Pawly Cloud URL")
+    p_bill.add_argument("--no-browser", action="store_true", help="Print billing URL without opening a browser")
+    p_bill.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 
     # pawly register
     p_reg = subparsers.add_parser(
@@ -229,26 +264,63 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
     p_list.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 
-    # pawly try
-    p_try = subparsers.add_parser(
-        "try",
-        help="Route a natural-language goal using Pawly Cloud AWM (schema-only, 3 free trial calls -> pawly login)",
-    )
-    p_try.add_argument("query", help="Natural-language user goal to route")
-    p_try.add_argument("--domain", default=None, help="Optional domain hint (e.g. Commerce, Finance)")
-    p_try.add_argument("--limit", type=int, default=5, help="Max matched steps (default: 5)")
-    p_try.add_argument("--api-key", default=None, help="Optional explicit Pawly Cloud API key")
-    p_try.add_argument("--cloud-url", default=None, help="Optional override Pawly Cloud URL")
-    p_try.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
-    p_try.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+    # pawly doctor (alias: validate)
+    for cmd_name, help_text in (
+        ("doctor", "Validate local skills against the 6-Point Pawly Skill Spec Contract and check auth status"),
+        ("validate", "Alias for `pawly doctor`"),
+    ):
+        p_doc = subparsers.add_parser(cmd_name, help=help_text)
+        p_doc.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
+        p_doc.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 
-    # pawly run
-    p_run = subparsers.add_parser("run", help="Execute a registered local Python skill under Pawly safety boundaries")
-    p_run.add_argument("skill_name", help="Registered skill name to execute")
-    p_run.add_argument("--args", default="{}", help='JSON object of keyword arguments (e.g. \'{"query": "headphones"}\')')
-    p_run.add_argument("--approve", action="store_true", help="Explicitly approve sensitive write actions")
-    p_run.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
-    p_run.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+    # pawly route (alias: try)
+    for cmd_name, help_text in (
+        ("route", "Plan a natural-language goal using Pawly Cloud AWM (dry-run, schema-only, zero source upload)"),
+        ("try", "Backward-compatible alias for `pawly route`"),
+    ):
+        p_route = subparsers.add_parser(cmd_name, help=help_text)
+        p_route.add_argument("query", help="Natural-language user goal to plan")
+        p_route.add_argument("--domain", default=None, help="Optional domain hint (e.g. Commerce, Finance)")
+        p_route.add_argument("--limit", type=int, default=5, help="Max matched steps (default: 5)")
+        p_route.add_argument("--api-key", default=None, help="Optional explicit Pawly Cloud API key")
+        p_route.add_argument("--cloud-url", default=None, help="Optional override Pawly Cloud URL")
+        p_route.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
+        p_route.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+
+    # pawly achieve
+    p_ach = subparsers.add_parser(
+        "achieve",
+        help="End-to-end execution: Cloud AWM plans -> local safe reads run -> sensitive writes pause for approval",
+    )
+    p_ach.add_argument("goal", help="Natural-language user goal to achieve")
+    p_ach.add_argument("--args", default="{}", help='Optional JSON object of arguments for local skill handlers')
+    p_ach.add_argument("--approve", action="store_true", help="Pre-approve sensitive write actions in this run")
+    p_ach.add_argument("--domain", default=None, help="Optional domain hint")
+    p_ach.add_argument("--limit", type=int, default=5, help="Max matched steps (default: 5)")
+    p_ach.add_argument("--api-key", default=None, help="Optional explicit Pawly Cloud API key")
+    p_ach.add_argument("--cloud-url", default=None, help="Optional override Pawly Cloud URL")
+    p_ach.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
+    p_ach.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+
+    # pawly resume
+    p_res = subparsers.add_parser("resume", help="Resume a paused `handoff_required` run after explicit user approval")
+    p_res.add_argument("run_id", help="Run ID returned by `pawly achieve`")
+    p_res.add_argument("--approve", action="store_true", help="Approve and execute the paused sensitive step(s)")
+    p_res.add_argument("--args", default="{}", help='Optional JSON object of additional arguments (e.g. \'{"sku": "WH-1000XM5"}\')')
+    p_res.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
+    p_res.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+
+    # pawly exec (alias: run)
+    for cmd_name, help_text in (
+        ("exec", "Execute a specific registered local Python skill directly under Pawly safety boundaries"),
+        ("run", "Alias for `pawly exec`"),
+    ):
+        p_run = subparsers.add_parser(cmd_name, help=help_text)
+        p_run.add_argument("skill_name", help="Registered skill name to execute")
+        p_run.add_argument("--args", default="{}", help='JSON object of keyword arguments (e.g. \'{"query": "headphones"}\')')
+        p_run.add_argument("--approve", action="store_true", help="Explicitly approve sensitive write actions")
+        p_run.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
+        p_run.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 
     # pawly receipts
     p_rec = subparsers.add_parser("receipts", help="Inspect recent local routing & execution receipts")
@@ -257,7 +329,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rec.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 
     # pawly agent-prompt
-    p_ap = subparsers.add_parser("agent-prompt", help="Print a ready-to-paste setup prompt for AI coding agents")
+    p_ap = subparsers.add_parser("agent-prompt", help="Print a ready-to-paste setup + Skill Spec prompt for AI coding agents")
     p_ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 
     return parser
@@ -268,6 +340,25 @@ def _emit(payload: dict[str, Any] | list[Any], *, as_json: bool, human_lines: li
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
         print("\n".join(human_lines))
+
+
+def _parse_args_json(raw: str | None) -> dict[str, Any]:
+    try:
+        parsed = json.loads(raw) if raw else {}
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid --args JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("--args must be a JSON object (e.g. '{\"query\": \"headphones\"}').")
+    return parsed
+
+
+def _format_quota_banner(result: dict[str, Any]) -> str:
+    auth_mode = str(result.get("auth_mode") or "trial")
+    if auth_mode == "trial":
+        return f"Pawly Cloud AWM (free trial {result.get('trial_used')}/{result.get('trial_limit')} · {result.get('trial_remaining')} left)"
+    if auth_mode == "starter":
+        return f"Pawly Cloud AWM (Starter {result.get('quota_used')}/{result.get('quota_limit')} · {result.get('quota_remaining')} left)"
+    return "Pawly Cloud AWM (Billing active · schema-only)"
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
@@ -304,8 +395,9 @@ def _cmd_init(args: argparse.Namespace) -> int:
         "created": created,
         "registered_skills": registered_count,
         "next_steps": [
-            "pawly list",
-            'pawly try "find wireless headphones under 350 USD and place an order"',
+            "pawly doctor",
+            'pawly route "find wireless headphones under 350 USD and place an order"',
+            'pawly achieve "find wireless headphones under 350 USD and place an order"',
             "pawly login",
         ],
     }
@@ -316,8 +408,8 @@ def _cmd_init(args: argparse.Namespace) -> int:
     if created:
         lines.append("Created:")
         lines.extend(f"  - {p}" for p in created)
-    lines.append("Next (3 free Pawly Cloud AWM trial runs included, no API key needed):")
-    lines.append('  pawly try "find wireless headphones under 350 USD and place an order"')
+    lines.append("Next (3 free Cloud AWM calls included -> `pawly login` unlocks 50 free Starter calls):")
+    lines.append('  pawly achieve "find wireless headphones under 350 USD and place an order"')
     _emit(payload, as_json=args.json, human_lines=lines)
     return 0
 
@@ -332,17 +424,18 @@ def _cmd_login(args: argparse.Namespace) -> int:
             "api_key_masked": mask_api_key(clean_key),
             "cloud_url": cloud_url,
             "credentials_path": str(cred_path),
+            "starter_quota": 50,
         }
         lines = [
             f"Saved Pawly Cloud API key ({payload['api_key_masked']}) to {cred_path}",
-            f"Connected endpoint: {cloud_url}",
+            f"Free Starter unlocked (50 Cloud AWM calls · no card required) at {cloud_url}",
         ]
         _emit(payload, as_json=args.json, human_lines=lines)
         return 0
 
     def _announce(url: str) -> None:
         if not args.json:
-            print("Opening browser to authorize Open Pawly CLI (free Pawly Cloud API key)...")
+            print("Opening browser to authorize Open Pawly CLI (Free Starter · 50 Cloud AWM calls, no card required)...")
             print(f"If your browser does not open automatically, visit:\n  {url}\n")
 
     result = run_browser_login(
@@ -352,8 +445,8 @@ def _cmd_login(args: argparse.Namespace) -> int:
     )
     lines = [
         f"Authorized! Saved Pawly Cloud API key ({result['api_key_masked']}) to {result['credentials_path']}",
-        f"Project: {result.get('project') or 'Open Pawly CLI'} · Cloud: {result['cloud_url']}",
-        'Try now: pawly try "find wireless headphones under 350 USD and place an order"',
+        f"Project: {result.get('project') or 'Open Pawly CLI'} · Free Starter (50 calls) active",
+        'Run now: pawly achieve "find wireless headphones under 350 USD and place an order"',
     ]
     _emit(result, as_json=args.json, human_lines=lines)
     return 0
@@ -384,6 +477,7 @@ def _cmd_whoami(args: argparse.Namespace) -> int:
         "email": creds.get("email"),
         "project": creds.get("project"),
         "cloud_url": cloud_url,
+        "billing_url": f"{cloud_url}/billing/payment-methods?from=cli&bonus=5",
         "credentials_path": str(credentials_file_path()),
     }
     if key:
@@ -395,11 +489,32 @@ def _cmd_whoami(args: argparse.Namespace) -> int:
             lines.append(f"  Account: {creds['email']}")
         if creds.get("project"):
             lines.append(f"  Project: {creds['project']}")
+        lines.append("  Billing: run `pawly billing` to bind a card (+$5 free credit) for unlimited pay-as-you-go.")
     else:
         lines = [
-            f"Not logged in (using 3 free anonymous Pawly Cloud AWM trial runs at {cloud_url}).",
-            "Run `pawly login` (free, 3 seconds) to save your API key locally.",
+            f"Not logged in (3 free anonymous Cloud AWM calls at {cloud_url}).",
+            "Run `pawly login` (free, no card required) to unlock 50 Starter calls.",
         ]
+    _emit(payload, as_json=args.json, human_lines=lines)
+    return 0
+
+
+def _cmd_billing(args: argparse.Namespace) -> int:
+    cloud_url = resolve_cloud_url(args.cloud_url)
+    billing_url = f"{cloud_url}/billing/payment-methods?from=cli&bonus=5"
+    if not args.no_browser and not args.json:
+        webbrowser.open(billing_url, new=2)
+    payload = {
+        "status": "billing_url_ready",
+        "billing_url": billing_url,
+        "card_bonus_usd": 5,
+        "message": "Bind a payment method via Stripe to receive $5 free credit and unlock unlimited pay-as-you-go & paid skills.",
+    }
+    lines = [
+        "Open Pawly Cloud Billing (+$5 Free Credit on Card Bind):",
+        f"  {billing_url}",
+        "After adding a card in Stripe, your local CLI resumes automatically with the same API key.",
+    ]
     _emit(payload, as_json=args.json, human_lines=lines)
     return 0
 
@@ -445,34 +560,75 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_try(args: argparse.Namespace) -> int:
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    app = PawlyApp(workspace=args.workspace)
+    skills = app.registry.list_skills()
+    issues = app.validate()
+    key, source = resolve_api_key()
+    errors = [i for i in issues if i.severity == "error"]
+    warnings = [i for i in issues if i.severity == "warning"]
+    payload = {
+        "ok": len(errors) == 0,
+        "skill_count": len(skills),
+        "error_count": len(errors),
+        "warning_count": len(warnings),
+        "authenticated": bool(key),
+        "auth_source": source,
+        "issues": [i.to_dict() for i in issues],
+    }
+    lines = [
+        f"Pawly Doctor — checked {len(skills)} local skill(s) | Auth: {'authenticated (' + source + ')' if key else 'anonymous trial (3 calls)'}",
+    ]
+    if not issues:
+        lines.append("All local skills satisfy the 6-Point Pawly Skill Spec Contract.")
+    else:
+        for issue in issues:
+            tag = "ERROR" if issue.severity == "error" else "WARN "
+            lines.append(f"  [{tag}] {issue.skill} ({issue.rule}): {issue.message}")
+    _emit(payload, as_json=args.json, human_lines=lines)
+    return 1 if errors else 0
+
+
+def _handle_gate_statuses(result: dict[str, Any], *, as_json: bool) -> int | None:
+    status = str(result.get("status") or "")
+    if status == "login_required":
+        lines = [
+            "Free unauthenticated Cloud AWM trial complete (3/3 used).",
+            "Sign in free (no card required) to unlock 50 Starter calls:",
+            "  pawly login",
+            f"Or visit: {result.get('login_url')}",
+        ]
+        _emit(result, as_json=as_json, human_lines=lines)
+        return 3
+    if status == "payment_required":
+        lines = [
+            result.get("message") or "Free Starter quota reached (50/50 used).",
+            "Bind a payment method via Stripe to receive $5 free credit and continue seamlessly:",
+            "  pawly billing",
+            f"Or visit: {result.get('billing_url') or DEFAULT_BILLING_URL}",
+        ]
+        _emit(result, as_json=as_json, human_lines=lines)
+        return 4
+    return None
+
+
+def _cmd_route(args: argparse.Namespace) -> int:
     registry = LocalRegistry(args.workspace)
-    result = registry.try_query(
+    result = registry.route(
         args.query,
         limit=args.limit,
         domain=args.domain,
         api_key=args.api_key,
         cloud_url=args.cloud_url,
     )
-    if result.get("status") == "login_required":
-        lines = [
-            "Free Pawly Cloud AWM trial complete (3/3 used).",
-            "Claim your free Pawly Cloud API key in 3 seconds:",
-            "  pawly login",
-            f"Or visit: {result.get('login_url')}",
-        ]
-        _emit(result, as_json=args.json, human_lines=lines)
-        return 3
+    gate_rc = _handle_gate_statuses(result, as_json=args.json)
+    if gate_rc is not None:
+        return gate_rc
 
     pct = round(float(result.get("confidence") or 0.0) * 100)
     status = str(result.get("status") or "ready")
-    auth_mode = str(result.get("auth_mode") or "trial")
     savings = str(result.get("estimated_llm_cost_savings") or "Up to 80%")
-    mode_banner = (
-        f"Pawly Cloud AWM (free trial {result.get('trial_used')}/{result.get('trial_limit')} · {result.get('trial_remaining')} left)"
-        if auth_mode == "trial"
-        else "Pawly Cloud AWM (authenticated · schema-only)"
-    )
+    mode_banner = _format_quota_banner(result)
 
     lines = [
         f"Goal: {result['query']}",
@@ -485,7 +641,7 @@ def _cmd_try(args: argparse.Namespace) -> int:
     if not steps:
         lines.append(result.get("message") or "No matching actions found.")
     else:
-        lines.append("Matched plan:")
+        lines.append("Planned steps:")
         for step in steps:
             flag = " [PAUSES FOR APPROVAL]" if step.get("requires_handoff") else ""
             src_tag = "local" if step.get("source") == "local_skill" else "cloud AWM"
@@ -495,26 +651,78 @@ def _cmd_try(args: argparse.Namespace) -> int:
             if step.get("requires_handoff") and step.get("handoff_reason"):
                 lines.append(f"     -> {step['handoff_reason']}")
 
-    if auth_mode == "trial":
-        rem = result.get("trial_remaining")
-        if rem == 0:
-            lines.append("That was your 3rd free trial run — run `pawly login` (free, 3s) for continued Cloud AWM access.")
-        else:
-            lines.append("Tip: Run `pawly login` anytime for a free Pawly Cloud API key (zero source upload).")
+    if result.get("auth_mode") == "trial":
+        lines.append("Tip: Run `pawly login` anytime (free, no card) for 50 Starter calls.")
+    elif result.get("auth_mode") == "starter" and (result.get("quota_remaining") or 0) <= 10:
+        lines.append("Tip: Running low on Starter calls — run `pawly billing` to bind a card (+$5 free credit).")
 
     _emit(result, as_json=args.json, human_lines=lines)
     return 0
 
 
-def _cmd_run(args: argparse.Namespace) -> int:
-    registry = LocalRegistry(args.workspace)
-    try:
-        parsed_args = json.loads(args.args) if args.args else {}
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid --args JSON: {exc}") from exc
-    if not isinstance(parsed_args, dict):
-        raise ValueError("--args must be a JSON object (e.g. '{\"query\": \"headphones\"}').")
+def _cmd_achieve(args: argparse.Namespace) -> int:
+    parsed_args = _parse_args_json(args.args)
+    app = PawlyApp(workspace=args.workspace, api_key=args.api_key, cloud_url=args.cloud_url)
+    res = app.achieve(
+        args.goal,
+        arguments=parsed_args,
+        approved=args.approve,
+        domain=args.domain,
+        limit=args.limit,
+    )
+    payload = res.to_dict()
+    if res.status in {"login_required", "payment_required"}:
+        gate_rc = _handle_gate_statuses({**res.plan, **payload}, as_json=args.json)
+        return gate_rc if gate_rc is not None else 1
 
+    pct = round(res.confidence * 100)
+    banner = _format_quota_banner(res.plan)
+    lines = [
+        f"Run: {res.run_id} | Status: {res.status} | Confidence: {pct}% | {banner}",
+    ]
+    if res.executed_steps:
+        lines.append("Executed local steps:")
+        for step in res.executed_steps:
+            lines.append(f"  - {step['skill']}: {step['status']}")
+            if step.get("result") is not None:
+                lines.append("    " + json.dumps(step["result"], ensure_ascii=False))
+    if res.status == "handoff_required" and res.pending_handoff:
+        ph = res.pending_handoff
+        lines.append(f"Paused for user approval before `{ph['skill']}`:")
+        lines.append(f"  Reason: {ph.get('reason')}")
+        lines.append(f"  Resume: pawly resume {res.run_id} --approve")
+        _emit(payload, as_json=args.json, human_lines=lines)
+        return 2
+
+    lines.append(f"Receipts: {res.receipt_path}")
+    _emit(payload, as_json=args.json, human_lines=lines)
+    return 0
+
+
+def _cmd_resume(args: argparse.Namespace) -> int:
+    parsed_args = _parse_args_json(args.args)
+    app = PawlyApp(workspace=args.workspace)
+    res = app.resume(args.run_id, approved=args.approve, arguments=parsed_args)
+    payload = res.to_dict()
+    if res.status == "handoff_required":
+        lines = [
+            f"Run {res.run_id} remains paused. Pass `--approve` to execute the pending step(s).",
+        ]
+        _emit(payload, as_json=args.json, human_lines=lines)
+        return 2
+    lines = [
+        f"Resumed & completed run {res.run_id} locally.",
+    ]
+    for step in res.executed_steps:
+        lines.append(f"  - {step['skill']}: {step['status']}")
+    lines.append(f"Receipts: {res.receipt_path}")
+    _emit(payload, as_json=args.json, human_lines=lines)
+    return 0
+
+
+def _cmd_exec(args: argparse.Namespace) -> int:
+    registry = LocalRegistry(args.workspace)
+    parsed_args = _parse_args_json(args.args)
     result = registry.run(args.skill_name, parsed_args, approved=args.approve)
     if result["status"] == "handoff_required":
         lines = [
@@ -600,14 +808,22 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_logout(args)
         if args.command == "whoami":
             return _cmd_whoami(args)
+        if args.command == "billing":
+            return _cmd_billing(args)
         if args.command == "register":
             return _cmd_register(args)
         if args.command == "list":
             return _cmd_list(args)
-        if args.command == "try":
-            return _cmd_try(args)
-        if args.command == "run":
-            return _cmd_run(args)
+        if args.command in {"doctor", "validate"}:
+            return _cmd_doctor(args)
+        if args.command in {"route", "try"}:
+            return _cmd_route(args)
+        if args.command == "achieve":
+            return _cmd_achieve(args)
+        if args.command == "resume":
+            return _cmd_resume(args)
+        if args.command in {"exec", "run"}:
+            return _cmd_exec(args)
         if args.command == "receipts":
             return _cmd_receipts(args)
         if args.command == "agent-prompt":
@@ -615,12 +831,20 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
     except CloudAWMError as exc:
-        payload = {"error": exc.code, "message": str(exc), "status_code": exc.status_code, "login_url": exc.login_url}
+        payload = {
+            "error": exc.code,
+            "message": str(exc),
+            "status_code": exc.status_code,
+            "login_url": exc.login_url,
+            "billing_url": exc.billing_url,
+        }
         if getattr(args, "json", False):
             print(json.dumps(payload, indent=2), file=sys.stderr)
         else:
             print(f"Cloud AWM error ({exc.code}): {exc}", file=sys.stderr)
-            if exc.login_url:
+            if exc.billing_url:
+                print(f"Run `pawly billing` or visit {exc.billing_url}", file=sys.stderr)
+            elif exc.login_url:
                 print(f"Run `pawly login` or visit {exc.login_url}", file=sys.stderr)
         return 1
     except Exception as exc:

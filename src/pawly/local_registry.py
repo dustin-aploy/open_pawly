@@ -24,7 +24,7 @@ import re
 from time import perf_counter
 from typing import Any, Callable, TypeVar
 
-from .cloud_client import CloudAWMClient, TrialLimitReachedError
+from .cloud_client import CloudAWMClient, PaymentMethodRequiredError, TrialLimitReachedError
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -690,7 +690,7 @@ class LocalRegistry:
             return True
         return False
 
-    def try_query(
+    def route(
         self,
         query: str,
         *,
@@ -698,12 +698,15 @@ class LocalRegistry:
         domain: str | None = None,
         api_key: str | None = None,
         cloud_url: str | None = None,
+        requires_paid_skill: bool = False,
         client: CloudAWMClient | None = None,
     ) -> dict[str, Any]:
         """Route a natural-language goal using Pawly Cloud AWM (schema-only, zero source upload).
 
-        Includes 3 free anonymous cloud AWM trial calls per device; run `pawly login`
-        to save a free Pawly Cloud API key for continued access.
+        3-stage progressive funnel:
+          1. 3 free unauthenticated calls per device -> `status="login_required"` (`pawly login`)
+          2. 50 free Starter calls with API key (no card required) -> `status="payment_required"` (`pawly billing`)
+          3. Bind payment method (+$5 free credit) for pay-as-you-go / Cloud Plus / paid skills.
         """
         t0 = perf_counter()
         skills = self.list_skills()
@@ -711,7 +714,13 @@ class LocalRegistry:
         awm_client = client or CloudAWMClient(api_key=api_key, cloud_url=cloud_url)
 
         try:
-            result = awm_client.route(query, schema_payloads, domain=domain, limit=limit)
+            result = awm_client.route(
+                query,
+                schema_payloads,
+                domain=domain,
+                limit=limit,
+                requires_paid_skill=requires_paid_skill,
+            )
         except TrialLimitReachedError as exc:
             latency_ms = max(1, round((perf_counter() - t0) * 1000))
             payload = {
@@ -739,6 +748,35 @@ class LocalRegistry:
                 }
             )
             return payload
+        except PaymentMethodRequiredError as exc:
+            latency_ms = max(1, round((perf_counter() - t0) * 1000))
+            payload = {
+                "query": query,
+                "status": "payment_required",
+                "error": "payment_method_required",
+                "message": str(exc),
+                "billing_url": exc.billing_url,
+                "card_bonus_usd": exc.card_bonus_usd,
+                "quota_used": exc.quota_used,
+                "quota_limit": exc.quota_limit,
+                "quota_remaining": 0,
+                "has_payment_method": False,
+                "confidence": 0.0,
+                "latency_ms": latency_ms,
+                "steps": [],
+                "receipt_path": str(self.receipts_path.resolve()),
+            }
+            self._append_receipt(
+                {
+                    "kind": "cloud_awm_route",
+                    "timestamp": _now_iso(),
+                    "query": query,
+                    "status": "payment_required",
+                    "auth_mode": "starter_exhausted",
+                    "latency_ms": latency_ms,
+                }
+            )
+            return payload
 
         latency_ms = int(result.get("latency_ms") or max(1, round((perf_counter() - t0) * 1000)))
         steps = list(result.get("steps") or [])
@@ -760,6 +798,9 @@ class LocalRegistry:
             "latency_ms": latency_ms,
             "receipt_path": str(self.receipts_path.resolve()),
         }
+
+    # Backward-compatible alias
+    try_query = route
 
     def _load_handler(self, rec: LocalSkillRecord) -> Callable[..., Any]:
         if rec.name in self._live_handlers:

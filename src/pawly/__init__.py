@@ -5,7 +5,7 @@ from importlib.metadata import PackageNotFoundError, version as _pkg_version
 try:
     __version__ = _pkg_version("pawly")
 except PackageNotFoundError:  # pragma: no cover - source checkout fallback
-    __version__ = "0.3.1"
+    __version__ = "0.4.0"
 
 from .adapters import (
     ClaudeSkillInvocation,
@@ -100,9 +100,11 @@ from .protected_oss import ProtectedAuditRedactingSink, detect_extraction_attemp
 from .runtime import PawlyRuntime
 from .runtime_result import RuntimeDecisionResult
 from .skill_registry import MissingSkillRegistryError, SkillRegistry
+from .app import AchieveResult, PawlyApp, SkillValidationIssue, connect, validate_local_skills
 from .cloud_client import (
     CloudAWMClient,
     CloudAWMError,
+    PaymentMethodRequiredError,
     TrialLimitReachedError,
     clear_credentials,
     load_credentials,
@@ -118,6 +120,7 @@ __all__ = [
     "__version__",
     "AdvancedRiskProviderStub",
     "Action",
+    "AchieveResult",
     "ApprovalBackend",
     "ApprovalHandler",
     "ApprovalNotificationMessage",
@@ -183,6 +186,8 @@ __all__ = [
     "ManagedAccessError",
     "SkillRuntimeClient",
     "Pawly",
+    "PawlyApp",
+    "PaymentMethodRequiredError",
     "PolicyService",
     "ProtectedAuditRedactingSink",
     "ReviewerPolicy",
@@ -204,6 +209,7 @@ __all__ = [
     "StaticApprovalHandler",
     "SkillRegistry",
     "SkillService",
+    "SkillValidationIssue",
     "SmartPolicyDecision",
     "TrialLimitReachedError",
     "PROTECTED_SKILL_WARNING",
@@ -222,8 +228,10 @@ __all__ = [
     "resolve_cloud_url",
     "resolve_reviewer_backend",
     "clear_credentials",
+    "connect",
     "load_credentials",
     "save_credentials",
+    "validate_local_skills",
     "run",
     "run_actions",
     "skill",
