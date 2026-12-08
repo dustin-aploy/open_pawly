@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://developer.aploy.ai/awm"><strong>Live Interactive Demo (Pawly AWM)</strong></a> ·
+  <a href="https://developer.aploy.ai/pawly/awm"><strong>Live Interactive Demo (Pawly AWM)</strong></a> ·
   <a href="https://pypi.org/project/pawly/">PyPI</a> ·
   <a href="https://developer.aploy.ai/pricing/agent">Pricing ($0/mo)</a> ·
   <a href="examples/specs/">Skill Spec Examples</a>
@@ -28,7 +28,7 @@ Pawly solves all three without forcing you to rewrite your agent:
 - **Zero source upload** — Your handler code, private prompts, and API keys stay 100% on your machine. Only lightweight skill schemas leave your repo.
 - **Works with your existing stack** — Drop into plain Python, OpenAI Agents, LangGraph, CrewAI, Claude Skills, or OpenClaw in minutes.
 
-Try the interactive live action map here: **[https://developer.aploy.ai/awm](https://developer.aploy.ai/awm)**
+Try the interactive live action map here: **[https://developer.aploy.ai/pawly/awm](https://developer.aploy.ai/pawly/awm)**
 
 ---
 
@@ -169,7 +169,7 @@ Paste the output into your coding agent to register and validate your repo's ski
 
 ## Links & License
 
-- **Live Demo (Pawly AWM)**: [https://developer.aploy.ai/awm](https://developer.aploy.ai/awm)
+- **Live Demo (Pawly AWM)**: [https://developer.aploy.ai/pawly/awm](https://developer.aploy.ai/pawly/awm)
 - **Pricing**: [https://developer.aploy.ai/pricing/agent](https://developer.aploy.ai/pricing/agent) (\$0/month subscription, pure pay-as-you-go)
 - **SkillShield & Cloud Docs**: [`docs/oss_vs_cloud.md`](docs/oss_vs_cloud.md)
 - **License**: Apache-2.0

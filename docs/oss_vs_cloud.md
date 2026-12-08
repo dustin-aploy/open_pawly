@@ -16,4 +16,4 @@
 - **Free Starter** included via `pawly login` (no card required)
 - **Pay-as-you-go**: bind a card via `pawly billing` for **+\$5 free credit**, then **\$1 / 1,000 calls** (optional custom monthly spend cap)
 
-Try the live action map: **[https://developer.aploy.ai/awm](https://developer.aploy.ai/awm)**
+Try the live action map: **[https://developer.aploy.ai/pawly/awm](https://developer.aploy.ai/pawly/awm)**

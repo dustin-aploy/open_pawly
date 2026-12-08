@@ -27,6 +27,6 @@ pawly = "pawly.cli:main"
 dev = ["pytest>=8"]
 
 [project.urls]
-Homepage = "https://developer.aploy.ai/awm"
+Homepage = "https://developer.aploy.ai/pawly/awm"
 Repository = "https://github.com/dustin-aploy/open_pawly"
 Issues = "https://github.com/dustin-aploy/open_pawly/issues"
