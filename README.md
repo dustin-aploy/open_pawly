@@ -5,11 +5,11 @@
 </p>
 
 <p align="center">
-  <strong>Connect your skills to any AI agent — up to 80% lower LLM cost, built-in approval gates, and zero source upload.</strong>
+  <strong>Lightweight Cloud SDK to connect your local skills and existing AI agents to Pawly Cloud — zero dependencies, zero source upload.</strong>
 </p>
 
 <p align="center">
-  <a href="https://developer.aploy.ai/pawly/awm"><strong>Live Interactive Demo (Pawly AWM)</strong></a> ·
+  <a href="https://developer.aploy.ai/pawly/awm"><strong>Live Demo (Pawly AWM)</strong></a> ·
   <a href="https://pypi.org/project/pawly/">PyPI</a> ·
   <a href="https://developer.aploy.ai/pricing/agent">Pricing ($0/mo)</a> ·
   <a href="examples/specs/">Skill Spec Examples</a>
@@ -17,46 +17,44 @@
 
 ---
 
-## Why Developers Use Pawly
+## What Pawly Gives Your Agent
 
-Once an AI agent moves past a demo, three problems hit immediately: **LLM tool-calling bills explode**, **agents call the wrong write tool**, and **there is no reliable audit trail**.
+**Pawly Cloud** is a model-agnostic Action World Model (AWM) runtime. This open-source SDK (`open_pawly`) is a thin, zero-dependency Python client that connects your local skills and existing agents to **Pawly Cloud** (`https://api.aploy.ai`):
 
-Pawly solves all three without forcing you to rewrite your agent:
+- **Higher task accuracy, zero retraining** — Routes goals to the exact right skills, prefetches read dependencies, and blocks premature transfers or duplicate writes.
+- **Lower latency & lower cost per completed goal (CPSG)** — Stops stuffing bloated tool catalogs into every LLM prompt; supports KV-cache-friendly routing and deterministic local execution.
+- **Built-in approval gates & user-aware memory** — Sensitive writes pause automatically for user confirmation; per-user preferences persist across sessions via Pawly Cloud.
+- **Zero source upload** — Only lightweight skill schemas leave your machine. Your code, private data, and secrets always stay local.
 
-- **Up to 80% lower LLM cost** — Stop stuffing hundreds of tool schemas into every prompt. Pawly routes each user goal to the exact right local skill(s) in milliseconds.
-- **Built-in safety & approval gates** — Sensitive writes (payments, refunds, deletes, external sends) pause automatically for user confirmation and log auditable `.pawly/receipts.jsonl` receipts.
-- **Zero source upload** — Your handler code, private prompts, and API keys stay 100% on your machine. Only lightweight skill schemas leave your repo.
-- **Works with your existing stack** — Drop into plain Python, OpenAI Agents, LangGraph, CrewAI, Claude Skills, or OpenClaw in minutes.
-
-Try the interactive live action map here: **[https://developer.aploy.ai/pawly/awm](https://developer.aploy.ai/pawly/awm)**
+Try the interactive live demo: **[https://developer.aploy.ai/pawly/awm](https://developer.aploy.ai/pawly/awm)**
 
 ---
 
-## 30-Second Quickstart
+## 30-Second Quickstart (Cloud Pawly)
 
 ```bash
 pip install -U pawly
 
-# 1. Create starter skills (Python, MCP, OpenAPI, SKILL.md, Pawprint) and validate them
+# 1. Connect to Pawly Cloud (Free Starter — no card required)
+pawly login
+
+# 2. Scaffold starter skills & validate them against the 5 skill rules
 pawly init --spec all && pawly doctor
 
-# 2. Route & run a goal locally (reads execute automatically; sensitive writes pause for approval)
+# 3. Route via Pawly Cloud & execute safe reads locally (sensitive writes pause for approval)
 pawly achieve "find wireless headphones under 350 USD and place an order"
-
-# 3. Approve the paused write step locally
 pawly resume <run_id> --approve --args '{"sku": "WH-1000XM5", "quantity": 1}'
 ```
 
-When you are ready to scale:
+Optional pay-as-you-go billing when you scale:
 
 ```bash
-pawly login     # Free Starter (no card required)
-pawly billing   # Optional: bind a card for +$5 free credit ($1 / 1,000 calls, custom spend cap)
+pawly billing   # $0/mo subscription · $1 / 1,000 calls · optional custom spend cap
 ```
 
 ---
 
-## 1. Connect Your Own Skills
+## 1. Connect Your Skills to Pawly Cloud
 
 Point Pawly at any folder containing your skills:
 
@@ -65,31 +63,49 @@ pawly register ./skills
 pawly doctor
 ```
 
-### Supported Skill Formats
+Supported formats (schema-only upload, handlers run locally):
 
 | Format | Example | Best For |
 | --- | --- | --- |
-| **Python `@pawly.skill`** | [`examples/specs/python_skill.py`](examples/specs/python_skill.py) | Local Python functions & business logic |
-| **MCP JSON** | [`examples/specs/mcp_tools.json`](examples/specs/mcp_tools.json) | Existing MCP servers & tool catalogs |
-| **OpenAPI 3.1** | [`examples/specs/openapi_shop.json`](examples/specs/openapi_shop.json) | Existing REST APIs & internal microservices |
-| **`SKILL.md`** | [`examples/specs/SKILL.md`](examples/specs/SKILL.md) | Markdown agent skills & SOP workflows |
-| **Pawprint YAML** | [`examples/specs/pawprint.yaml`](examples/specs/pawprint.yaml) | Declarative permissions & risk policies |
+| **Python `@pawly.skill`** | [`examples/specs/python_decorator/`](examples/specs/python_decorator/) | Local Python functions & business logic |
+| **MCP JSON** | [`examples/specs/mcp_json/`](examples/specs/mcp_json/) | Existing MCP servers & tool catalogs |
+| **OpenAPI 3.1** | [`examples/specs/openapi_http/`](examples/specs/openapi_http/) | Existing REST APIs & microservices |
+| **`SKILL.md`** | [`examples/specs/skill_md/`](examples/specs/skill_md/) | Markdown agent skills & SOPs |
 
 ### 5 Rules for Skills That Route Cleanly
 
-Run `pawly doctor` anytime to verify your skills automatically:
-
-1. **Use a clear `verb_noun` name** — e.g. `search_products`, `issue_refund` (avoid generic names like `run` or `helper`).
-2. **Write one specific description** — say what the skill does, when to use it, and what it returns.
-3. **Declare typed parameters & return a JSON-serializable `dict`** — add type annotations and sensible defaults.
-4. **Mark risky writes for approval** — set `operation="write", requires_handoff=True` on payments, refunds, deletes, or external sends.
-5. **Never hardcode secrets** — read API keys from environment variables only; never place tokens in descriptions or schemas.
+1. **Clear `verb_noun` name** — e.g. `search_products`, `issue_refund` (avoid generic `run` or `helper`).
+2. **One specific description** — state what it does, when to use it, and what it returns.
+3. **Typed parameters & JSON-serializable `dict` return** — add type annotations and defaults.
+4. **Gate risky writes** — set `operation="write", requires_handoff=True` on payments, refunds, deletes, or external sends.
+5. **Never hardcode secrets** — read API keys from environment variables only.
 
 ---
 
-## 2. Use Pawly in Your Existing Agent System
+## 2. Drop Pawly Into Your Existing Agent (3 Lines)
 
-### Option A: Plain Python (5 lines)
+### Option A: Wrap Any Existing Agent's Tools (OpenAI / LangGraph / CrewAI / Claude / OpenClaw)
+
+Keep your existing LLM loop — just wrap your tools with **Pawly Cloud**:
+
+```python
+import pawly
+
+# 1-line drop-in wrapper backed by Pawly Cloud
+toolbox = pawly.wrap_agent_tools(
+    [search_products, place_order],   # also: wrap_openai_tools / wrap_langgraph_tools / wrap_crewai_tools / wrap_claude_skills / wrap_openclaw_tools
+    user_id="usr_alice",
+)
+
+# Before calling your LLM, narrow to only the top-K skills selected by Pawly Cloud:
+routed = toolbox.route_tools("Find wireless headphones under 350 USD")
+# Execute locally with automatic approval gates & audit receipts:
+out = toolbox.execute("search_products", {"query": "wireless headphones", "max_price": 350})
+```
+
+See runnable examples: [`examples/quickstart_cloud.py`](examples/quickstart_cloud.py) and [`examples/agent_integration.py`](examples/agent_integration.py).
+
+### Option B: Direct Goal Execution + User-Aware Memory
 
 ```python
 import pawly
@@ -108,68 +124,42 @@ def place_order(sku: str, quantity: int = 1) -> dict:
     return {"status": "order_submitted", "sku": sku, "quantity": quantity}
 
 app = pawly.connect(skills=[search_products, place_order])
-res = app.achieve("Find wireless headphones under 350 USD and order one")
+app.remember("usr_alice", "preferred_brand", "Sony")
 
+res = app.achieve("Find wireless headphones under 350 USD and order one", user_id="usr_alice")
 if res.status == "handoff_required":
     final = app.resume(res.run_id, approved=True, arguments={"sku": "WH-1000XM5"})
 ```
 
-**Optional per-user persistent memory** (remembers preferences across sessions):
-
-```python
-app.remember("usr_alice", "preferred_channel", "slack")
-res = app.achieve("Send the weekly launch report", user_id="usr_alice")
-```
-
-### Option B: Drop Into an Existing Framework (1-line wrapper)
-
-Wrap your existing tool executor instead of replacing your agent loop:
-
-```python
-from pawly import (
-    Pawly,
-    wrap_openai_tools,       # OpenAI Agents SDK
-    wrap_langgraph_transitions,  # LangGraph
-    wrap_crewai_tasks,       # CrewAI
-    wrap_claude_skills,      # Claude Skills
-    wrap_openclaw_tools,     # OpenClaw
-)
-
-controller = Pawly.from_yaml("examples/specs/pawprint.yaml")
-guarded_tools = wrap_openai_tools(your_tools, controller=controller)
-```
-
-See runnable integration scripts in [`examples/adapter_integration_basic.py`](examples/adapter_integration_basic.py) and [`examples/basic_usage.py`](examples/basic_usage.py).
-
-### Option C: Let Your AI Coding Agent Wire It (Cursor / Claude Code / Codex)
+### Option C: Let Your AI Coding Agent Wire It
 
 ```bash
 pawly agent-prompt
 ```
 
-Paste the output into your coding agent to register and validate your repo's skills automatically.
+Paste the prompt into Cursor / Claude Code / Codex to register and validate your repo's skills automatically.
 
 ---
 
-## Essential CLI Commands
+## CLI Reference
 
-| Command | What It Does |
+| Command | Description |
 | --- | --- |
-| `pawly init --spec all` | Scaffold starter skills in all 5 formats |
-| `pawly register ./skills` | Register local skills (zero source upload) |
-| `pawly doctor` | Validate skills against the 5 rules + check auth status |
-| `pawly route "<goal>"` | Dry-run routing plan without executing side effects |
-| `pawly achieve "<goal>"` | Route goal, run safe reads locally, pause writes for approval |
-| `pawly resume <run_id> --approve` | Execute a paused write step after approval |
-| `pawly memory set --user-id <id> --key <k> --value <v>` | Save per-user preference for user-aware routing |
-| `pawly receipts` | Inspect local `.pawly/receipts.jsonl` audit trail |
-| `pawly login` / `pawly billing` | Connect your Pawly account or manage pay-as-you-go billing |
+| `pawly login` / `pawly whoami` | Authenticate with Pawly Cloud |
+| `pawly billing` | Manage pay-as-you-go billing & optional custom spend cap |
+| `pawly init --spec all` | Scaffold starter skills |
+| `pawly register ./skills` | Register local skill schemas (zero source upload) |
+| `pawly doctor` | Validate skills against the 5 rules & check Cloud auth |
+| `pawly route "<goal>"` | Dry-run Cloud routing plan without executing side effects |
+| `pawly achieve "<goal>"` | Plan via Cloud, execute safe reads locally, pause risky writes |
+| `pawly resume <run_id> --approve` | Execute paused write step after approval |
+| `pawly memory set --user-id <id> --key <k> --value <v>` | Save per-user persistent preference in Pawly Cloud |
+| `pawly receipts` | Inspect local `.pawly/receipts.jsonl` audit receipts |
 
 ---
 
 ## Links & License
 
 - **Live Demo (Pawly AWM)**: [https://developer.aploy.ai/pawly/awm](https://developer.aploy.ai/pawly/awm)
-- **Pricing**: [https://developer.aploy.ai/pricing/agent](https://developer.aploy.ai/pricing/agent) (\$0/month subscription, pure pay-as-you-go)
-- **SkillShield & Cloud Docs**: [`docs/oss_vs_cloud.md`](docs/oss_vs_cloud.md)
+- **Pricing**: [https://developer.aploy.ai/pricing/agent](https://developer.aploy.ai/pricing/agent)
 - **License**: Apache-2.0

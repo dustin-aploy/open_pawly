@@ -5,15 +5,15 @@ backend-path = ["."]
 
 [project]
 name = "pawly"
-version = "0.4.1"
-description = "Pawly — route, guard, and audit AI agent skills with up to 80% lower LLM cost and zero source upload."
+version = "0.5.0"
+description = "Pawly Cloud SDK — connect your skills and AI agents to Pawly Cloud in 3 lines with zero source upload."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 authors = [{ name = "Aploy Pawly Contributors" }]
-dependencies = ["pawly-pawprint>=0.1.0"]
+dependencies = []
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
   "License :: OSI Approved :: Apache Software License",
   "Programming Language :: Python :: 3",

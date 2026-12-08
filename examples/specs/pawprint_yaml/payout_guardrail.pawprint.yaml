@@ -1,9 +1,0 @@
-name: approve_wire_payout
-description: Initiate a bank wire payout to an external vendor account
-category: Finance
-operation: write
-require_user_confirmation: true
-inputs:
-  - name: vendor_id
-  - name: amount_usd
-  - name: memo

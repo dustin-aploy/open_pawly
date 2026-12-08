@@ -21,11 +21,8 @@ from pawly.cloud_client import (
     run_browser_login,
     save_credentials,
 )
-from pawly.decision_engine import DecisionEngine
 from pawly.local_registry import LocalRegistry
-from pawly.validator.validator import SchemaValidationError
 
-DEFAULT_AUDIT_LOG = "pawly.audit.jsonl"
 DEFAULT_WORKSPACE = ".pawly"
 
 _SUBCOMMANDS = frozenset({
@@ -809,29 +806,8 @@ def _cmd_agent_prompt(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_legacy_cli(argv: list[str]) -> int:
-    parser = _build_legacy_parser()
-    args = parser.parse_args(argv)
-    try:
-        runtime = DecisionEngine(args.agent, audit_path=args.audit_log)
-        decision = runtime.evaluate(task=args.task, action=args.action, confidence=args.confidence)
-        decision["audit_log"] = str(Path(args.audit_log).resolve())
-        print(json.dumps(decision, indent=2, sort_keys=True))
-        if args.report:
-            print(json.dumps(runtime.build_report(), indent=2, sort_keys=True))
-        return 0
-    except SchemaValidationError as exc:
-        parser.error(str(exc))
-    except Exception as exc:  # pragma: no cover - CLI safety
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
-
-
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-
-    if "--agent" in raw_argv and (not raw_argv or raw_argv[0] not in _SUBCOMMANDS):
-        return _run_legacy_cli(raw_argv)
 
     parser = build_parser()
     if not raw_argv:
