@@ -44,6 +44,9 @@ _SUBCOMMANDS = frozenset({
     "memory",
     "receipts",
     "agent-prompt",
+    "mcp",
+    "runtime-prompt",
+    "models",
 })
 
 _SPEC_TEMPLATES: dict[str, tuple[str, str]] = {
@@ -250,9 +253,10 @@ def build_parser() -> argparse.ArgumentParser:
     # pawly register
     p_reg = subparsers.add_parser(
         "register",
-        help="Parse & register local Python (@pawly.skill), MCP, OpenAPI, SKILL.md, or Pawprint YAML specs locally",
+        help="Register & validate local skills + knowledge against the 6 Pawly Skill Rules (supports directory OR --config pawly.yaml)",
     )
-    p_reg.add_argument("path", help="File or directory containing local skill specs")
+    p_reg.add_argument("path", nargs="?", default=None, help="File or directory containing local skill specs")
+    p_reg.add_argument("--config", default=None, help="Validate & register all skills/knowledge/models from pawly.yaml")
     p_reg.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
     p_reg.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 
@@ -343,6 +347,26 @@ def build_parser() -> argparse.ArgumentParser:
     # pawly agent-prompt
     p_ap = subparsers.add_parser("agent-prompt", help="Print a ready-to-paste setup + Skill Spec prompt for AI coding agents")
     p_ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+
+    # pawly mcp (Universal MCP JSON-RPC 2.0 stdio takeover bridge for OpenClaw / Claude Code / Cursor / Codex / Dify)
+    p_mcp = subparsers.add_parser("mcp", help="Start Pawly Runner MCP server (replaces raw skills with pawly_run & pawly_approve)")
+    p_mcp.add_argument("--config", default=None, help="Path to pawly.yaml or pawly.json config file")
+    p_mcp.add_argument("--models", default=None, help="Comma-separated BYOM models (e.g. openai/gpt-6-luna,anthropic/claude-sonnet-4.5)")
+    p_mcp.add_argument("--skills", action="append", default=[], help="Skill file/directory path(s) (repeatable)")
+    p_mcp.add_argument("--knowledge", action="append", default=[], help="Knowledge base file/directory path(s) (repeatable)")
+    p_mcp.add_argument("--mode", choices=["turbo", "pro", "autopilot"], default=None, help="Routing mode (default: auto)")
+    p_mcp.add_argument("--no-strict", action="store_true", help="Allow starting even if skill contract errors are present (dev only)")
+
+    # pawly runtime-prompt
+    p_rp = subparsers.add_parser("runtime-prompt", help="Print the 3-line takeover rules for your host Agent Runtime")
+    p_rp.add_argument("--config", default=None, help="Path to pawly.yaml or pawly.json config file")
+    p_rp.add_argument("--lang", choices=["zh", "en"], default="zh", help="Prompt language (default: zh)")
+    p_rp.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+
+    # pawly models
+    p_mod = subparsers.add_parser("models", help="Inspect Pawly's built-in multi-vendor model capability catalog or resolved pawly.yaml profiles")
+    p_mod.add_argument("--config", default=None, help="Optional pawly.yaml to inspect resolved BYOM model profiles")
+    p_mod.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 
     return parser
 
@@ -532,6 +556,30 @@ def _cmd_billing(args: argparse.Namespace) -> int:
 
 
 def _cmd_register(args: argparse.Namespace) -> int:
+    if getattr(args, "config", None):
+        from pawly.runner import Runner
+
+        runner = Runner.from_config(args.config, strict=False)
+        report = runner.registration_report
+        assert report is not None
+        payload = {
+            "status": "registered" if report.passed else "contract_failed",
+            "config": str(Path(args.config).resolve()),
+            "report": report.to_dict(),
+            "models": runner.model_profiles(),
+        }
+        lines = [report.summary(), "", "Resolved BYOM Model Profiles:"]
+        for mp in runner.model_profiles():
+            lines.append(
+                f"  - {mp['id']} [{mp['tier']} · {mp['effort']} · source={mp['profile_source']}] "
+                f"tool={mp['capabilities']['tool_use']} kb={mp['capabilities']['kb']} out=${mp['pricing_per_1m_usd']['output']}/1M"
+            )
+        _emit(payload, as_json=args.json, human_lines=lines)
+        return 0 if report.passed else 2
+
+    if not args.path:
+        raise ValueError("Provide either a skill file/directory path (`pawly register ./skills`) or `--config pawly.yaml`.")
+
     registry = LocalRegistry(args.workspace)
     records = registry.register_path(args.path)
     payload = {
@@ -806,6 +854,62 @@ def _cmd_agent_prompt(args: argparse.Namespace) -> int:
     return 0
 
 
+def _build_cli_runner(args: argparse.Namespace, *, strict: bool = True) -> Any:
+    from pawly.runner import Runner
+
+    if getattr(args, "config", None):
+        return Runner.from_config(args.config, strict=strict)
+    models = [m.strip() for m in (getattr(args, "models", None) or "").split(",") if m.strip()] or None
+    skills = list(getattr(args, "skills", None) or []) or None
+    knowledge = list(getattr(args, "knowledge", None) or []) or None
+    return Runner(models=models, skills=skills, knowledge=knowledge, mode=getattr(args, "mode", None), strict=strict)
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    from pawly.server import run_mcp_stdio
+
+    runner = _build_cli_runner(args, strict=not getattr(args, "no_strict", False))
+    if runner.registration_report is not None:
+        print(runner.registration_report.summary(), file=sys.stderr)
+    run_mcp_stdio(runner)
+    return 0
+
+
+def _cmd_runtime_prompt(args: argparse.Namespace) -> int:
+    runner = _build_cli_runner(args, strict=False)
+    prompt = runner.runtime_prompt(lang=args.lang)
+    _emit({"lang": args.lang, "prompt": prompt}, as_json=args.json, human_lines=[prompt])
+    return 0
+
+
+def _cmd_models(args: argparse.Namespace) -> int:
+    from pawly.models import list_builtin_models
+
+    if args.config:
+        runner = _build_cli_runner(args, strict=False)
+        profiles = runner.model_profiles()
+        lines = ["Resolved BYOM Model Profiles:"]
+        for mp in profiles:
+            lines.append(
+                f"  - {mp['id']} [{mp['tier']} · {mp['effort']} · {mp['profile_source']}] "
+                f"tool={mp['capabilities']['tool_use']} reasoning={mp['capabilities']['reasoning']} kb={mp['capabilities']['kb']} "
+                f"out=${mp['pricing_per_1m_usd']['output']}/1M"
+            )
+        _emit({"models": profiles}, as_json=args.json, human_lines=lines)
+        return 0
+
+    catalog = list_builtin_models()
+    lines = [f"Pawly Built-in Multi-Vendor Model Catalog ({len(catalog)} pre-calibrated models):"]
+    for item in catalog:
+        lines.append(
+            f"  - {item['family']:<20} [{item['tier']:<8} · effort={item['default_effort']:<6}] "
+            f"tool={item['tool_use_score']:.2f} reasoning={item['reasoning_score']:.2f} kb={item['kb_score']:.2f} "
+            f"out=${item['output_per_m']:.2f}/1M"
+        )
+    _emit({"catalog": catalog}, as_json=args.json, human_lines=lines)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
 
@@ -846,6 +950,12 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_receipts(args)
         if args.command == "agent-prompt":
             return _cmd_agent_prompt(args)
+        if args.command == "mcp":
+            return _cmd_mcp(args)
+        if args.command == "runtime-prompt":
+            return _cmd_runtime_prompt(args)
+        if args.command == "models":
+            return _cmd_models(args)
         parser.print_help()
         return 0
     except CloudAWMError as exc:

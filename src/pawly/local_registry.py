@@ -208,14 +208,21 @@ def skill(
     domain: str | None = None,
     description: str | None = None,
     operation: str | None = None,
+    write: bool | None = None,
     risk: str | None = None,
     requires_handoff: bool | None = None,
+    require_approval: bool | None = None,
     handoff_reason: str | None = None,
+    approval_reason: str | None = None,
 ) -> Any:
     """Decorator to mark a local Python function as a Pawly skill.
 
-    Works both bare (`@pawly.skill`) and parameterized (`@pawly.skill(domain="Commerce", requires_handoff=True)`).
+    Works both bare (`@pawly.skill`) and parameterized:
+        @pawly.skill(description="Issue a refund", write=True, require_approval=True)
     """
+    resolved_operation = operation if operation is not None else ("write" if write is True else "read" if write is False else None)
+    resolved_handoff = require_approval if require_approval is not None else requires_handoff
+    resolved_reason = approval_reason if approval_reason is not None else handoff_reason
 
     def _decorate(fn: F) -> F:
         skill_name = _slug_name(name or fn.__name__)
@@ -249,8 +256,8 @@ def skill(
         op, risk_level, handoff, default_hr = _classify_risk(
             skill_name,
             doc,
-            explicit_operation=operation,
-            explicit_handoff=requires_handoff,
+            explicit_operation=resolved_operation,
+            explicit_handoff=resolved_handoff,
             explicit_risk=risk,
         )
         meta = {
@@ -261,7 +268,8 @@ def skill(
             "operation": op,
             "risk_level": risk_level,
             "requires_handoff": handoff,
-            "handoff_reason": handoff_reason or default_hr,
+            "explicit_approval_declared": resolved_handoff is not None,
+            "handoff_reason": resolved_reason or default_hr,
             "parameters": params,
         }
         setattr(fn, "__pawly_skill__", meta)

@@ -5,8 +5,8 @@ backend-path = ["."]
 
 [project]
 name = "pawly"
-version = "0.5.0"
-description = "Pawly Cloud SDK — connect your skills and AI agents to Pawly Cloud in 3 lines with zero source upload."
+version = "0.6.0"
+description = "Pawly Runner — universal BYOM decision & skill/knowledge takeover engine for AI agents (zero dependencies)."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"

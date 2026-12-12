@@ -24,7 +24,24 @@ DIST_INFO = f"{DIST_NAME}-{VERSION}.dist-info"
 WHEEL_NAME = f"{DIST_NAME}-{VERSION}-py3-none-any.whl"
 SDIST_NAME = f"{DIST_NAME}-{VERSION}.tar.gz"
 ENTRY_POINTS = "[console_scripts]\npawly = pawly.cli:main\n"
-REQUIRES_DIST = ["pawly-pawprint>=0.1.0"]
+REQUIRES_DIST: list[str] = []
+
+# Public OSS package modules (keeps wheel/sdist minimal and zero-bloat)
+PUBLIC_PACKAGE_FILES: tuple[str, ...] = (
+    "pawly/__init__.py",
+    "pawly/__main__.py",
+    "pawly/runner.py",
+    "pawly/contract.py",
+    "pawly/engine.py",
+    "pawly/models.py",
+    "pawly/knowledge.py",
+    "pawly/server.py",
+    "pawly/cli.py",
+    "pawly/local_registry.py",
+    "pawly/app.py",
+    "pawly/cloud_client.py",
+    "pawly/integrations.py",
+)
 
 
 def _metadata_text() -> str:
@@ -33,7 +50,7 @@ def _metadata_text() -> str:
         "Metadata-Version: 2.1",
         f"Name: {PROJECT_NAME}",
         f"Version: {VERSION}",
-        "Summary: Pawly — route, guard, and audit AI agent skills with up to 80% lower LLM cost and zero source upload.",
+        "Summary: Pawly Runner — universal BYOM decision & skill/knowledge takeover engine for AI agents (zero dependencies).",
         "Home-page: https://developer.aploy.ai/pawly/awm",
         "Author: Aploy Pawly Contributors",
         "Project-URL: Homepage, https://developer.aploy.ai/pawly/awm",
@@ -75,14 +92,9 @@ def _record_line(path: str, content: bytes) -> tuple[str, str, str]:
 
 def _package_files() -> list[tuple[str, bytes]]:
     files: list[tuple[str, bytes]] = []
-    for root, dirs, names in os.walk(SRC, followlinks=True):
-        dirs[:] = sorted(d for d in dirs if d != "__pycache__" and not d.endswith(".egg-info"))
-        root_path = Path(root)
-        for name in sorted(names):
-            if name.endswith((".pyc", ".pyo")) or name == ".DS_Store":
-                continue
-            path = root_path / name
-            rel = path.relative_to(SRC).as_posix()
+    for rel in PUBLIC_PACKAGE_FILES:
+        path = SRC / rel
+        if path.is_file():
             files.append((rel, path.read_bytes()))
     return files
 
@@ -167,12 +179,16 @@ def _sdist_filter(tarinfo: tarfile.TarInfo) -> tarfile.TarInfo | None:
 def build_sdist(sdist_directory: str, config_settings=None) -> str:
     sdist_path = Path(sdist_directory) / SDIST_NAME
     prefix = f"{DIST_NAME}-{VERSION}"
-    included_roots = ["src", "tests", "README.md", "LICENSE", "VERSION", "pyproject.toml", "build_backend.py"]
+    included_roots = ["tests", "README.md", "LICENSE", "VERSION", "pyproject.toml", "build_backend.py"]
     with tarfile.open(sdist_path, "w:gz") as tf:
         metadata = _metadata_text().encode("utf-8")
         info = tarfile.TarInfo(f"{prefix}/PKG-INFO")
         info.size = len(metadata)
         tf.addfile(info, BytesIO(metadata))
+        for rel in PUBLIC_PACKAGE_FILES:
+            p = SRC / rel
+            if p.is_file():
+                tf.add(p, arcname=f"{prefix}/src/{rel}", filter=_sdist_filter)
         for item in included_roots:
             path = ROOT / item
             if path.exists():
