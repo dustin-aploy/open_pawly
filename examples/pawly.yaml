@@ -1,0 +1,20 @@
+# Declarative Pawly workspace configuration
+# Register & validate: pawly register --config examples/pawly.yaml
+# Launch MCP bridge:   pawly mcp --config examples/pawly.yaml
+
+mode: router
+
+models:
+  - openai/gpt-6-luna
+  - anthropic/claude-sonnet-4.5
+  - openai/gpt-6.1-sol
+
+skills:
+  - ./specs/python_decorator/shop_skills.py
+  - ./specs/mcp_json/stripe_tools.json
+  - ./specs/openapi_http/orders_openapi.json
+  - ./specs/skill_md/SKILL.md
+  - ./specs/pawprint_yaml/payout_guardrail.pawprint.yaml
+
+knowledge:
+  - ./docs

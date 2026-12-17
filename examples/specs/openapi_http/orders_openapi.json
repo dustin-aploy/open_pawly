@@ -1,0 +1,39 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Store Orders & Shipment API",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/v1/orders/{order_id}/tracking": {
+      "get": {
+        "operationId": "track_order_shipment",
+        "summary": "Check live carrier tracking and delivery ETA for an order",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ]
+      }
+    },
+    "/v1/orders/{order_id}/cancel": {
+      "post": {
+        "operationId": "cancel_customer_order",
+        "summary": "Cancel an unshipped order and trigger automatic refund",
+        "x-pawly-require-approval": true,
+        "x-pawly-approval-reason": "Confirm order ID and refund impact with the user before cancelling.",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ]
+      }
+    }
+  }
+}

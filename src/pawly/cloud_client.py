@@ -1,0 +1,625 @@
+"""Pawly Cloud AWM client & 1-click CLI OAuth loopback login (zero source upload).
+
+Cloud Brain, Local Hands:
+  - Sends ONLY lightweight skill metadata/schemas (name, description, input schema, risk tag)
+    plus the user goal to Pawly Cloud AWM (`https://developer.aploy.ai/api/pawly/cli/route`).
+  - Never uploads Python handler source code, internal prompts, or local credentials.
+  - Supports 3 free anonymous cloud AWM trial calls per device, then guides `pawly login`
+    to issue and persist a free Pawly Cloud API key in `~/.pawly/credentials.json` (0600).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import threading
+from typing import Any
+from urllib import error as urllib_error
+from urllib import parse as urllib_parse
+from urllib import request as urllib_request
+import uuid
+import webbrowser
+
+DEFAULT_CLOUD_URL = "https://developer.aploy.ai"
+DEFAULT_CLOUD_API_URL = "https://api.aploy.ai/api"
+DEFAULT_LOGIN_URL = f"{DEFAULT_CLOUD_URL}/pawly/cli-auth"
+DEFAULT_BILLING_URL = f"{DEFAULT_CLOUD_URL}/billing/payment-methods?from=cli&bonus=5"
+
+
+class CloudAWMError(RuntimeError):
+    """Raised when Pawly Cloud AWM returns an HTTP or network error."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 0,
+        code: str = "cloud_error",
+        login_url: str | None = None,
+        billing_url: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.login_url = login_url
+        self.billing_url = billing_url
+
+
+class TrialLimitReachedError(CloudAWMError):
+    """Raised when the 3 free anonymous Pawly Cloud AWM runs have been used."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        login_url: str = DEFAULT_LOGIN_URL,
+        trial_used: int = 3,
+        trial_limit: int = 3,
+    ) -> None:
+        super().__init__(message, status_code=402, code="trial_limit_reached", login_url=login_url)
+        self.trial_used = trial_used
+        self.trial_limit = trial_limit
+
+
+class PaymentMethodRequiredError(CloudAWMError):
+    """Raised when the 50 free Starter calls are used or a paid skill requires a card on file."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        billing_url: str = DEFAULT_BILLING_URL,
+        card_bonus_usd: int = 5,
+        quota_used: int = 50,
+        quota_limit: int = 50,
+    ) -> None:
+        super().__init__(message, status_code=402, code="payment_method_required", billing_url=billing_url)
+        self.billing_url = billing_url
+        self.card_bonus_usd = card_bonus_usd
+        self.quota_used = quota_used
+        self.quota_limit = quota_limit
+
+
+def get_pawly_home() -> Path:
+    override = os.environ.get("PAWLY_HOME", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".pawly"
+
+
+def credentials_file_path() -> Path:
+    return get_pawly_home() / "credentials.json"
+
+
+def get_or_create_device_id() -> str:
+    home = get_pawly_home()
+    dev_file = home / "device_id"
+    try:
+        if dev_file.exists():
+            existing = dev_file.read_text(encoding="utf-8").strip()
+            if existing:
+                return existing
+        home.mkdir(parents=True, exist_ok=True)
+        device_id = f"dev_{uuid.uuid4().hex[:20]}"
+        dev_file.write_text(device_id + "\n", encoding="utf-8")
+        return device_id
+    except OSError:
+        return f"dev_{uuid.uuid4().hex[:20]}"
+
+
+def trial_token_file_path() -> Path:
+    return get_pawly_home() / "trial_token"
+
+
+def load_trial_token() -> str | None:
+    path = trial_token_file_path()
+    try:
+        if path.exists():
+            val = path.read_text(encoding="utf-8").strip()
+            return val or None
+    except OSError:
+        return None
+    return None
+
+
+def save_trial_token(token: str) -> None:
+    path = trial_token_file_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(token.strip() + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def usage_token_file_path() -> Path:
+    return get_pawly_home() / "usage_token"
+
+
+def load_usage_token() -> str | None:
+    path = usage_token_file_path()
+    try:
+        if path.exists():
+            val = path.read_text(encoding="utf-8").strip()
+            return val or None
+    except OSError:
+        return None
+    return None
+
+
+def save_usage_token(token: str) -> None:
+    path = usage_token_file_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(token.strip() + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_credentials() -> dict[str, Any]:
+    path = credentials_file_path()
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_credentials(
+    api_key: str,
+    *,
+    email: str | None = None,
+    project: str | None = None,
+    cloud_url: str | None = None,
+) -> Path:
+    path = credentials_file_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "api_key": api_key.strip(),
+        "cloud_url": (cloud_url or resolve_cloud_url()).rstrip("/"),
+        "logged_in_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if email:
+        payload["email"] = email.strip()
+    if project:
+        payload["project"] = project.strip()
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return path
+
+
+def clear_credentials() -> bool:
+    path = credentials_file_path()
+    if path.exists():
+        path.unlink()
+        return True
+    return False
+
+
+def resolve_cloud_url(explicit: str | None = None) -> str:
+    if explicit and explicit.strip():
+        return explicit.strip().rstrip("/")
+    env_url = os.environ.get("PAWLY_CLOUD_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    saved = load_credentials().get("cloud_url")
+    if isinstance(saved, str) and saved.strip():
+        return saved.strip().rstrip("/")
+    return DEFAULT_CLOUD_URL
+
+
+def resolve_api_key(explicit: str | None = None) -> tuple[str | None, str]:
+    """Return `(api_key, source)` where source is `'argument' | 'env' | 'credentials_file' | 'none'`."""
+    if explicit and explicit.strip():
+        return explicit.strip(), "argument"
+    env_key = os.environ.get("PAWLY_API_KEY", "").strip()
+    if env_key:
+        return env_key, "env"
+    saved = load_credentials().get("api_key")
+    if isinstance(saved, str) and saved.strip():
+        return saved.strip(), "credentials_file"
+    return None, "none"
+
+
+def mask_api_key(key: str) -> str:
+    clean = key.strip()
+    if len(clean) <= 12:
+        return "***"
+    return f"{clean[:11]}...{clean[-4:]}"
+
+
+class CloudAWMClient:
+    """Thin HTTP client connecting local Open Pawly specs to Pawly Cloud AWM."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        cloud_url: str | None = None,
+        timeout: float = 20.0,
+    ) -> None:
+        resolved_key, _ = resolve_api_key(api_key)
+        self.api_key = resolved_key
+        self.cloud_url = resolve_cloud_url(cloud_url)
+        self.timeout = timeout
+
+    def route(
+        self,
+        query: str,
+        skills: list[dict[str, Any]],
+        *,
+        domain: str | None = None,
+        limit: int = 5,
+        requires_paid_skill: bool = False,
+        user_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Send ONLY lightweight skill metadata schemas + user goal to Pawly Cloud AWM."""
+        schema_only_skills = [
+            {
+                "name": str(s.get("name") or ""),
+                "label": str(s.get("label") or s.get("name") or ""),
+                "format": str(s.get("format") or "python_skill"),
+                "domain": str(s.get("domain") or "Developer"),
+                "operation": str(s.get("operation") or "read"),
+                "risk_level": str(s.get("risk_level") or "low"),
+                "requires_handoff": bool(s.get("requires_handoff", False)),
+                "handoff_reason": s.get("handoff_reason"),
+                "description": str(s.get("description") or ""),
+                "source_path": str(s.get("source_path") or ""),
+                "parameters": s.get("parameters") or [],
+            }
+            for s in skills
+            if isinstance(s, dict) and s.get("name")
+        ]
+
+        payload: dict[str, Any] = {
+            "query": query,
+            "domain": domain,
+            "limit": limit,
+            "device_id": get_or_create_device_id(),
+            "skills": schema_only_skills,
+            "requires_paid_skill": bool(requires_paid_skill),
+        }
+        if user_id and str(user_id).strip():
+            payload["user_id"] = str(user_id).strip()
+
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "pawly-cli/0.6.3",
+        }
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+            headers["X-Pawly-Key"] = self.api_key
+            existing_usage_token = load_usage_token()
+            if existing_usage_token:
+                headers["X-Pawly-Usage-Token"] = existing_usage_token
+        else:
+            existing_trial_token = load_trial_token()
+            if existing_trial_token:
+                headers["X-Pawly-Trial-Token"] = existing_trial_token
+
+        url = f"{self.cloud_url}/api/pawly/cli/route"
+        req = urllib_request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib_request.urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read().decode("utf-8")
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    if not self.api_key and isinstance(parsed.get("trial_token"), str):
+                        save_trial_token(parsed["trial_token"])
+                    if self.api_key and isinstance(parsed.get("usage_token"), str):
+                        save_usage_token(parsed["usage_token"])
+                return parsed
+        except urllib_error.HTTPError as exc:
+            body_text = exc.read().decode("utf-8", errors="ignore")
+            try:
+                err_data = json.loads(body_text) if body_text else {}
+            except json.JSONDecodeError:
+                err_data = {}
+            err_code = str(err_data.get("error") or f"http_{exc.code}")
+            err_msg = str(err_data.get("message") or body_text or f"HTTP {exc.code}")
+            login_url = str(err_data.get("login_url") or f"{self.cloud_url}/pawly/cli-auth")
+            billing_url = str(err_data.get("billing_url") or f"{self.cloud_url}/billing/payment-methods?from=cli&bonus=5")
+            if err_code == "payment_method_required":
+                raise PaymentMethodRequiredError(
+                    err_msg,
+                    billing_url=billing_url,
+                    card_bonus_usd=int(err_data.get("card_bonus_usd") or 5),
+                    quota_used=int(err_data.get("quota_used") or 50),
+                    quota_limit=int(err_data.get("quota_limit") or 50),
+                ) from exc
+            if exc.code == 402 or err_code == "trial_limit_reached":
+                raise TrialLimitReachedError(
+                    err_msg,
+                    login_url=login_url,
+                    trial_used=int(err_data.get("trial_used") or 3),
+                    trial_limit=int(err_data.get("trial_limit") or 3),
+                ) from exc
+            raise CloudAWMError(err_msg, status_code=exc.code, code=err_code, login_url=login_url, billing_url=billing_url) from exc
+        except urllib_error.URLError as exc:
+            raise CloudAWMError(
+                f"Could not reach Pawly Cloud AWM at {url}: {exc.reason}",
+                status_code=0,
+                code="network_error",
+            ) from exc
+
+    def manage_memory(
+        self,
+        *,
+        action: str,
+        user_id: str,
+        key: str = "",
+        value: Any = "",
+        category: str = "preference",
+        memory_id: str = "",
+    ) -> dict[str, Any]:
+        """Manage persistent per-user routing memories in Pawly Cloud (API-key authenticated)."""
+        if not self.api_key:
+            raise CloudAWMError(
+                "Persistent per-user memory requires a Pawly API key. Run `pawly login` first.",
+                status_code=401,
+                code="api_key_required",
+                login_url=f"{self.cloud_url}/pawly/cli-auth",
+            )
+        url = f"{self.cloud_url}/api/pawly/cli/memory"
+        payload = {
+            "action": action,
+            "user_id": user_id,
+            "key": key,
+            "value": value,
+            "category": category,
+            "memory_id": memory_id,
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "open-pawly-cli/0.4.1",
+            "Authorization": f"Bearer {self.api_key}",
+            "X-Pawly-Key": self.api_key,
+        }
+        req = urllib_request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib_request.urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw else {"ok": True}
+        except urllib_error.HTTPError as exc:
+            body_text = exc.read().decode("utf-8", errors="ignore")
+            try:
+                err_data = json.loads(body_text) if body_text else {}
+            except json.JSONDecodeError:
+                err_data = {}
+            raise CloudAWMError(
+                str(err_data.get("message") or err_data.get("detail") or body_text or f"HTTP {exc.code}"),
+                status_code=exc.code,
+                code=str(err_data.get("error") or f"http_{exc.code}"),
+                login_url=str(err_data.get("login_url") or f"{self.cloud_url}/pawly/cli-auth"),
+            ) from exc
+        except urllib_error.URLError as exc:
+            raise CloudAWMError(
+                f"Could not reach Pawly Cloud at {url}: {exc.reason}",
+                status_code=0,
+                code="network_error",
+            ) from exc
+
+    def awm_decide(
+        self,
+        *,
+        goal: str,
+        skills: list[dict[str, Any]],
+        models: list[str] | None = None,
+        has_kb: bool = False,
+        has_nested_write_schema: bool = False,
+        has_dual_actor: bool = False,
+        turn_index: int = 0,
+        current_tier_rank: int = 0,
+        write_error_count: int = 0,
+        guard_blocks: int = 0,
+        user_id: str | None = None,
+        api_url: str | None = None,
+        timeout: float = 2.0,
+    ) -> dict[str, Any] | None:
+        """Call Pawly Cloud hosted AWM decision endpoint (schema-only, fail-open).
+
+        Returns tier recommendation, ranked candidate skills, and safety handoff signals.
+        """
+        if not self.api_key:
+            return None
+        base_api = (api_url or os.environ.get("PAWLY_API_URL") or DEFAULT_CLOUD_API_URL).strip().rstrip("/")
+        url = f"{base_api}/v1/awm:decide"
+        payload: dict[str, Any] = {
+            "goal": str(goal or "")[:1200],
+            "skills": skills[:80],
+            "models": list(models or [])[:12],
+            "has_kb": bool(has_kb),
+            "has_nested_write_schema": bool(has_nested_write_schema),
+            "has_dual_actor": bool(has_dual_actor),
+            "turn_index": int(turn_index),
+            "current_tier_rank": int(current_tier_rank),
+            "write_error_count": int(write_error_count),
+            "guard_blocks": int(guard_blocks),
+        }
+        if user_id and str(user_id).strip():
+            payload["user_id"] = str(user_id).strip()[:128]
+        req = urllib_request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+                "X-Pawly-Key": self.api_key,
+                "User-Agent": "pawly-cli/0.7.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib_request.urlopen(req, timeout=timeout) as resp:
+                parsed = json.loads(resp.read().decode("utf-8", errors="replace"))
+                return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
+    def ingest_action_receipt(
+        self,
+        *,
+        action_name: str,
+        outcome: str = "allowed",
+        event_type: str = "runner_execution",
+        user_id: str | None = None,
+        session_id: str = "default",
+        metadata: dict[str, Any] | None = None,
+        api_url: str | None = None,
+        timeout: float = 1.5,
+    ) -> bool:
+        """Best-effort metadata-only action receipt sync to Pawly Cloud Dashboard."""
+        if not self.api_key:
+            return False
+        base_api = (api_url or os.environ.get("PAWLY_API_URL") or DEFAULT_CLOUD_API_URL).strip().rstrip("/")
+        url = f"{base_api}/v1/actions:ingest"
+        payload = {
+            "event_type": event_type,
+            "outcome": outcome,
+            "action": {"name": action_name},
+            "user_id": str(user_id or ""),
+            "session_id": str(session_id or "default"),
+            "metadata": dict(metadata or {}),
+        }
+        req = urllib_request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+                "X-Pawly-Key": self.api_key,
+                "User-Agent": "pawly-cli/0.7.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib_request.urlopen(req, timeout=timeout) as resp:
+                return 200 <= resp.status < 300
+        except Exception:
+            return False
+
+
+_CALLBACK_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Pawly CLI Authorized</title>
+  <style>
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#030912; color:#fff;
+           display:flex; align-items:center; justify-content:center; min-height:100vh; }
+    .card { max-width:440px; padding:32px; border-radius:20px; border:1px solid rgba(163,230,53,.35);
+            background:rgba(15,23,42,.92); text-align:center; box-shadow:0 24px 60px rgba(0,0,0,.6); }
+    .badge { display:inline-block; padding:4px 12px; border-radius:999px; background:rgba(163,230,53,.15);
+             color:#bef264; font-size:12px; font-weight:700; }
+    h1 { font-size:22px; margin:16px 0 8px; }
+    p { font-size:14px; color:#cbd5e1; line-height:1.5; margin:0; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">Pawly CLI</div>
+    <h1>Authorized &amp; Connected</h1>
+    <p>Your free Pawly Cloud API key has been saved locally to <code>~/.pawly/credentials.json</code>.<br/>You can close this tab and return to your terminal.</p>
+  </div>
+</body>
+</html>
+"""
+
+
+def run_browser_login(
+    *,
+    cloud_url: str | None = None,
+    timeout: float = 180.0,
+    open_browser: bool = True,
+    on_url_ready: Any = None,
+) -> dict[str, Any]:
+    """Run 1-click browser loopback OAuth flow and save the issued API key locally."""
+    base_url = resolve_cloud_url(cloud_url)
+    state = secrets.token_urlsafe(24)
+    result_box: dict[str, Any] = {}
+    done_event = threading.Event()
+
+    class _CallbackHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:
+            parsed = urllib_parse.urlparse(self.path)
+            if parsed.path != "/callback":
+                self.send_response(404)
+                self.end_headers()
+                return
+            qs = urllib_parse.parse_qs(parsed.query)
+            got_state = (qs.get("state") or [""])[0]
+            api_key = (qs.get("api_key") or [""])[0].strip()
+            email = (qs.get("email") or [""])[0].strip() or None
+            project = (qs.get("project") or [""])[0].strip() or None
+
+            if got_state != state or not api_key:
+                self.send_response(400)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b"Invalid state or missing api_key.")
+                return
+
+            cred_path = save_credentials(api_key, email=email, project=project, cloud_url=base_url)
+            result_box.update(
+                {
+                    "status": "authenticated",
+                    "api_key_masked": mask_api_key(api_key),
+                    "email": email,
+                    "project": project,
+                    "cloud_url": base_url,
+                    "credentials_path": str(cred_path),
+                }
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(_CALLBACK_HTML.encode("utf-8"))
+            done_event.set()
+
+    server = HTTPServer(("127.0.0.1", 0), _CallbackHandler)
+    port = server.server_address[1]
+    callback_url = f"http://127.0.0.1:{port}/callback"
+    auth_url = f"{base_url}/pawly/cli-auth?{urllib_parse.urlencode({'callback': callback_url, 'state': state})}"
+
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+
+    try:
+        if callable(on_url_ready):
+            on_url_ready(auth_url)
+        if open_browser:
+            webbrowser.open(auth_url, new=2)
+        completed = done_event.wait(timeout=timeout)
+        if not completed:
+            raise TimeoutError(
+                f"Timed out waiting for browser authorization. Open {auth_url} or run `pawly login --api-key <key>`."
+            )
+        return result_box
+    finally:
+        server.shutdown()
+        server.server_close()
