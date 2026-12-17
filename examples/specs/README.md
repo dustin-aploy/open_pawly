@@ -1,6 +1,6 @@
-# Open Pawly Multi-Spec Examples & 6-Point Skill Contract
+# Pawly Multi-Spec Skill Examples
 
-Open Pawly is the **local open-source runtime & multi-spec adapter** for **Pawly Cloud AWM** (*Cloud Brain, Local Hands*):
+`pawly` is the **official Apache-2.0 client SDK & multi-spec adapter** for **Pawly Cloud** (*Cloud Brain, Local Hands*):
 
 - Keep all handler code, private prompts, and production credentials **100% local**.
 - Register skills written in **any** of the 5 standard formats below into `.pawly/registry.json`.

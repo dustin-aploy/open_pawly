@@ -172,9 +172,9 @@ Every production AI agent hits the same four walls. Pawly solves all four behind
 
 ## Pawly Cloud
 
-This open-source repository (`pawly`) is the **official Apache-2.0 client SDK, CLI & MCP bridge** (registration, authentication, invocation, and local safety execution). Connect to **Pawly Cloud** (`pawly login`) to unlock the full hosted Action Layer:
+This repository (`pawly`) is the **official Apache-2.0 client SDK, CLI & MCP bridge** — auditable on your machine so you can verify zero source-code upload and local credential isolation. Connect to **Pawly Cloud** (`pawly login`) to run the hosted Action Layer:
 
-| Layer | **Open-Source Client (`pawly`)** *(Apache-2.0)* | **Pawly Cloud Action Infrastructure** *(`pawly login`)* |
+| Layer | **Pawly Client SDK (`pawly`)** *(Apache-2.0)* | **Pawly Cloud** *(Hosted Action Layer)* |
 | :--- | :---: | :---: |
 | **Registration & Validation** | Local `@pawly.skill`, OpenAPI, MCP, `SKILL.md`, Pawprint & `pawly.knowledge(...)` manifests + schema validation | **Hosted Production AWM** (`~20 ms`) across 661+ verified actions & your synced schemas |
 | **Execution & Routing** | Local handler execution, human approval pauses (`handoff_required`) & 2-tool MCP bridge | **0-LLM Instant Chaining & Smart BYOM Routing** powering τ³-bench World #1 accuracy |
@@ -206,7 +206,7 @@ Contributions, new skill/knowledge adapters, MCP host examples, and bug reports 
 
 - **Try the Live AWM Explorer**: [developer.aploy.ai/awm](https://developer.aploy.ai/awm)
 - **Explore Examples**: [`examples/quickstart_cloud.py`](https://github.com/dustin-aploy/pawly/blob/main/examples/quickstart_cloud.py) · [`examples/agent_integration.py`](https://github.com/dustin-aploy/pawly/blob/main/examples/agent_integration.py) · [`examples/pawly.yaml`](https://github.com/dustin-aploy/pawly/blob/main/examples/pawly.yaml) · [`examples/specs/`](https://github.com/dustin-aploy/pawly/tree/main/examples/specs)
-- **Found Pawly useful?** Give the repo a **⭐ Star** — it helps more agent builders discover open Action Infrastructure!
+- **Found Pawly useful?** Give the repo a **⭐ Star** — it helps more agent builders discover Pawly!
 
 <div align="center">
   <a href="https://star-history.com/#dustin-aploy/pawly&Date">
