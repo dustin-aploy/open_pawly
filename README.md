@@ -198,9 +198,9 @@ Evaluated on the full **τ³-bench** benchmark (**1,500 episodes** across 4 ente
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | Bare `gpt-6-luna` | 78.0% | 78.1% | 61.4% | 72.5% | 20.6% | 59.5% | `$5.6` | 1.57s |
 | Bare `gpt-6.1-terra` | 82.0% | 74.6% | 84.2% | 80.3% | 28.9% | 67.4% | `$18.9` | 1.98s |
-| Bare `gpt-6.1-sol` *(flagship)* | 78.0% | 71.1% | 93.9% | 81.0% | 40.2% | 70.8% | `$47.1` | 2.75s |
-| **★ `gpt-6-luna + Pawly`** *(single model)* | 78.0% | 78.9% | 91.2% | **82.7%** *(+10.2pp)* | 29.9% | **69.5%** *(+10.0pp)* | **`$5.9` (`8×` cheaper)** | **`1.02s` (`2.7×` faster)** |
-| **◆ `BYOM Pool + Pawly Router`** *(4-trial)* | **85.5% #1** | **81.4%** | **98.5% #1** | **88.4% #1** | **52.3%** | **79.4% #1** | **`$22.6` (`-52%` cost)** | **1.43s (`1.9×` faster)** |
+| Bare `gpt-6.1-sol` | 78.0% | 71.1% | 93.9% | 81.0% | 40.2% | 70.8% | `$47.1` | 2.75s |
+| **★ `gpt-6-luna + Pawly`** | 78.0% | 78.9% | 91.2% | **82.7%** *(+10.2pp)* | 29.9% | **69.5%** *(+10.0pp)* | **`$5.9` (`8×` cheaper)** | **`1.02s` (`2.7×` faster)** |
+| **◆ `BYOM Pool + Pawly Router`** | **85.5% #1** | **81.4%** | **98.5% #1** | **88.4% #1** | **52.3%** | **79.4% #1** | **`$22.6` (`-52%` cost)** | **1.43s (`1.9×` faster)** |
 
 <sub><strong>Methodology:</strong> <code>Core-3 LLM Cost (per 1k solved)</code> = total Agent-only LLM spend ÷ solved tasks × 1,000 under official cache-aware API tariffs (excludes user simulator &amp; judge). Raw Core-3 spend is <code>$1.11</code>–<code>$10.68</code> per 1-trial run (278 tasks) and <code>$22.39</code> across 4 trials for <code>BYOM Pool + Pawly Router</code> (1,112 eps, 991 solved → <code>$22.6</code>/1k solved). <code>Core-3 Step Latency</code> measures end-to-end tool-step time incl. System-2 LLM inference and 0ms Pawly-offloaded steps (same-window balanced Pawly <code>1.02s</code>, <code>2.7×</code> faster vs bare Sol <code>2.75s</code>; 4-trial SOTA router <code>1.43s</code>, <code>1.9×</code> faster).</sub>
 
