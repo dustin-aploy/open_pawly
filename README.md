@@ -24,7 +24,6 @@
   <a href="#why-pawly">Why Pawly</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How It Works</a> &nbsp;·&nbsp;
   <a href="#integrations">Integrations</a> &nbsp;·&nbsp;
-  <a href="#pawly-cloud">Pawly Cloud</a> &nbsp;·&nbsp;
   <a href="#cli-reference">CLI</a>
 </p>
 
@@ -240,20 +239,6 @@ Every production AI agent hits the same four walls. Your LLM is **System 2** (re
 | **BYOM Models** | OpenAI · Anthropic Claude · Google Gemini · DeepSeek · Qwen · OpenRouter · Ollama · vLLM · any OpenAI/Anthropic-compatible endpoint |
 | **Agent Runtimes & MCP Hosts** | LangGraph · OpenAI Agents SDK · CrewAI · Claude Code · Cursor · Codex · OpenClaw · Dify · Custom Python loops |
 | **Skill & Knowledge Registration** | `@pawly.skill` Python · OpenAPI 3.1 JSON · MCP JSON · `SKILL.md` · Pawprint YAML · Local `.md/.txt/.json/.csv` folders · External RAG connectors |
-
----
-
-## Pawly Cloud
-
-This repository (`pawly`) is the **official Apache-2.0 client SDK, CLI & MCP bridge** — auditable on your machine so you can verify zero source-code upload and local credential isolation. Connect to **Pawly Cloud** (`pawly login`) to unlock the full **Agent System 1** runtime powered by core **AWM**:
-
-| Layer | **Pawly Client SDK (`pawly`)** *(Apache-2.0)* | **Pawly Cloud** *(Agent System 1)* |
-| :--- | :---: | :---: |
-| **Core AWM Engine** | Local `@pawly.skill`, OpenAPI, MCP, `SKILL.md`, Pawprint & `pawly.knowledge(...)` manifests + schema validation | **Core Hosted AWM** (`~20 ms`) across 661+ verified actions & your synced schemas |
-| **Latency & Cost Optimization** | Local handler execution, human approval pauses (`handoff_required`) & 2-tool MCP bridge | **~20 ms Fast Action Paths & Smart BYOM Routing** (`2.7×` faster, up to `8×` lower LLM cost, τ³-bench World #1) |
-| **Platform Skills & Auth** | Register your own custom tools & credentials locally | **1-Click Anti-Ban Platform Skills** (X, Google Calendar, Telegram) with encrypted Vault & OAuth App Pool sharding |
-| **User Personalization** | Pass `user_id` & manage memories via SDK/CLI | **Cross-Session Adaptive User-Habit Engine** that learns user habits from real feedback & respects explicit vetoes |
-| **IP & Observability** | Local `.pawly/receipts.jsonl` audit logs | **Pawly SkillShield** isolated execution + centralized console at [developer.aploy.ai](https://developer.aploy.ai/pawly) |
 
 ---
 
