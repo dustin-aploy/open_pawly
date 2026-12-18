@@ -5,8 +5,8 @@
 <h1>Pawly</h1>
 
 <p>
-  <strong>The official Python SDK, CLI &amp; MCP client for Pawly Action Infrastructure.</strong><br />
-  Register local skills &amp; knowledge bases in 3 lines — make lightweight models beat flagships at <strong>8× lower LLM cost</strong>, with <strong>0-byte prompt invasion</strong> and <strong>zero source upload</strong>.
+  <strong>Agent System 1 — powered by its core ~20ms Action World Model (AWM).</strong><br />
+  Official Python SDK, CLI &amp; MCP client. Register local skills &amp; knowledge bases in 3 lines — make lightweight models beat bare <code>gpt-6.1-sol</code> at <strong>8× lower LLM cost</strong> and <strong>2.7× faster latency</strong>, with <strong>0-byte prompt invasion</strong> and <strong>zero source upload</strong>.
 </p>
 
 <p>
@@ -30,7 +30,7 @@
 
 <br />
 
-<img src="https://raw.githubusercontent.com/dustin-aploy/pawly/main/docs/assets/pawly_github_hero.png?v=3" alt="Pawly Action Layer — Make Small Models Beat Flagships" width="100%" />
+<img src="https://raw.githubusercontent.com/dustin-aploy/pawly/main/docs/assets/pawly_github_hero.png?v=4" alt="Pawly — Agent System 1 powered by Core AWM" width="100%" />
 
 </div>
 
@@ -90,10 +90,10 @@ guarded_tools = toolbox.as_callables()
 
 ### 2. CLI & MCP Takeover — Cursor, Claude Code, Codex, OpenClaw & Dify
 
-Scaffold starter skills (`@pawly.skill`, OpenAPI, MCP JSON, `SKILL.md`, Pawprint), sample policy docs, and `pawly.yaml`, then register in 5 seconds:
+Scaffold `pawly.yaml`, starter `skills/` (`@pawly.skill`, OpenAPI, MCP JSON, `SKILL.md`, Pawprint), and sample `policies/` docs, then validate &amp; register locally in 5 seconds:
 
 ```bash
-pawly init --spec all
+pawly init
 pawly register --config pawly.yaml
 pawly doctor
 ```
@@ -118,7 +118,7 @@ Mount **only `pawly`** in your MCP host config instead of exposing 30 raw tools 
 Evaluated on the full **τ³-bench** benchmark (**1,500 episodes** across 4 enterprise domains, official 4-trial protocol, **0-byte system-prompt invasion**, official model API tariffs · [Leaderboard PR #902](https://github.com/sierra-research/tau2-bench/pull/902)):
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/dustin-aploy/pawly/main/docs/assets/pawly_github_benchmarks.png" alt="Pawly tau3-bench World #1 Pareto Frontier and All-4 Domain Breakdown" width="100%" />
+  <img src="https://raw.githubusercontent.com/dustin-aploy/pawly/main/docs/assets/pawly_github_benchmarks.png?v=4" alt="Pawly Agent System 1 tau3-bench World #1 Pareto Frontier and All-4 Domain Breakdown" width="100%" />
 </p>
 
 | System | Airline | Retail | Telecom | **Core-3 Avg** | Banking KB *(700 docs)* | **All-4 Avg** | Core-3 LLM Cost *(per 1k solved)* | Tool Latency |
@@ -129,21 +129,21 @@ Evaluated on the full **τ³-bench** benchmark (**1,500 episodes** across 4 ente
 | **★ `gpt-6-luna + Pawly`** *(single model)* | 72.0% | 80.7% | 95.6% | **82.7%** *(+10.1pp)* | 29.9% | **69.6%** *(+10.0pp)* | **`$5.9` (`8×` cheaper)** | **`1.02s` (`2.7×` faster)** |
 | **◆ `BYOM Pool + Pawly Router`** *(4-trial)* | **85.5% #1** | **81.4%** | **98.5% #1** | **88.4% #1** | **52.3%** | **79.4% #1** | **`$22.5` (`-52%` cost)** | **1.71s (`1.5×` faster)** |
 
-- **World #1 across All 4 Domains (`79.4%`) and Core-3 Ops (`88.4%`)** — `+8.6pp` over bare `gpt-6.1-sol` at `26%–52%` lower LLM inference cost, and `+7.8pp` above prior #1 `GPT-5.2`.
+- **World #1 across All 4 Domains (`79.4%`) and Core-3 Ops (`88.4%`)** — `+7.4pp` Core-3 and `+8.6pp` All-4 over bare `gpt-6.1-sol` at `26%–52%` lower LLM inference cost, and `+7.8pp` above prior #1 `GPT-5.2`.
 - **Lightweight beats flagship**: single-model `gpt-6-luna + Pawly` (`82.7%`) surpasses bare `gpt-6.1-sol` (`81.0%`) at **`8×` lower LLM cost** and **`2.7×` faster** tool latency.
-- **Fast, zero-bloat integration**: Hosted Pawly Action Layer plans & routes in **`~20 ms`** using schema-only sync — zero GPU required on your side and zero source code uploaded.
+- **Fast, zero-bloat Agent System 1**: Pawly's core **AWM (Action World Model)** plans &amp; routes in **`~20 ms`** using schema-only sync — zero source code or credentials ever leave your machine.
 
 ---
 
 ## Why Pawly
 
-Every production AI agent hits the same four walls. Pawly solves all four behind a lightweight SDK without touching your agent's persona or prompts:
+Every production AI agent hits the same four walls. Your LLM is **System 2** (reasoning); **Pawly is Agent System 1**, powered by its core **AWM (Action World Model)**, solving all four without touching your prompts:
 
-| Production Pain Point | Raw Agent Loop | With Pawly |
+| Production Pain Point | Raw Agent Loop | With Pawly (Agent System 1) |
 | :--- | :--- | :--- |
 | **Context bloat** | 30+ raw tools & long SOPs stuffed into every turn | Host agent holds only **2 tools** (`pawly_run`, `pawly_approve`) — **0-byte prompt invasion** |
-| **Wasted LLM round-trips** | `find_user` → wait for LLM → `get_order` → wait for LLM | **0-LLM Instant Chaining** auto-executes `Producer → Consumer` read chains in `~20 ms` |
-| **Flagship LLM bill** | Overpay flagship models on simple lookups & routine steps | **Smart BYOM Routing** matches each step to the optimal model tier — cutting LLM cost by `52%–8×` |
+| **Slow multi-step latency** | `find_user` → wait for LLM → `get_order` → wait for LLM (`2.75s`/step) | **Core AWM (`~20 ms`)** executes routine multi-step paths directly — **`2.7×` faster** (`1.02s`/step) |
+| **High LLM bill** | Overpay `gpt-6.1-sol` on simple lookups & routine steps | **Smart BYOM Routing** matches each step to the optimal model tier — cutting LLM cost by **`52%–8×`** |
 | **Risky writes & compliance** | Silent duplicate refunds, unguarded mutations & zero audit trail | Explicit human approval handoffs (`handoff_required`) & signed local JSONL receipts |
 
 ---
@@ -151,12 +151,12 @@ Every production AI agent hits the same four walls. Pawly solves all four behind
 ## How It Works
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/dustin-aploy/pawly/main/docs/assets/pawly_github_architecture.png?v=3" alt="Pawly Cloud Brain, Local Hands Architecture and Latency Comparison" width="100%" />
+  <img src="https://raw.githubusercontent.com/dustin-aploy/pawly/main/docs/assets/pawly_github_architecture.png?v=4" alt="Pawly Agent System 1 Core AWM Architecture and Latency Comparison" width="100%" />
 </p>
 
 1. **Register locally (zero source upload)**: Point `pawly` at your `@pawly.skill` functions, OpenAPI/MCP/Pawprint specs, `SKILL.md` files, and local knowledge folders (`pawly.knowledge("./policies")`). Only lightweight schemas are synced.
 2. **Connect in one command**: Run `pawly login` (or set `PAWLY_API_KEY`) to connect your thin SDK / MCP server to **Pawly Cloud**.
-3. **Execute safely on your machine**: Pawly Cloud orchestrates `~20 ms` planning, 0-LLM read chaining, BYOM routing, and adaptive user habits — while your local process executes handlers, pauses sensitive writes for explicit approval, and writes local `.pawly/receipts.jsonl` audit logs.
+3. **Execute in ~20 ms with local control**: Pawly's core **AWM** orchestrates `~20 ms` planning, fast multi-step paths, BYOM model routing, and adaptive user habits — while your local process executes handlers, pauses sensitive writes for explicit approval, and writes local `.pawly/receipts.jsonl` audit logs.
 
 ---
 
@@ -172,12 +172,12 @@ Every production AI agent hits the same four walls. Pawly solves all four behind
 
 ## Pawly Cloud
 
-This repository (`pawly`) is the **official Apache-2.0 client SDK, CLI & MCP bridge** — auditable on your machine so you can verify zero source-code upload and local credential isolation. Connect to **Pawly Cloud** (`pawly login`) to run the hosted Action Layer:
+This repository (`pawly`) is the **official Apache-2.0 client SDK, CLI & MCP bridge** — auditable on your machine so you can verify zero source-code upload and local credential isolation. Connect to **Pawly Cloud** (`pawly login`) to unlock the full **Agent System 1** runtime powered by core **AWM**:
 
-| Layer | **Pawly Client SDK (`pawly`)** *(Apache-2.0)* | **Pawly Cloud** *(Hosted Action Layer)* |
+| Layer | **Pawly Client SDK (`pawly`)** *(Apache-2.0)* | **Pawly Cloud** *(Agent System 1)* |
 | :--- | :---: | :---: |
-| **Registration & Validation** | Local `@pawly.skill`, OpenAPI, MCP, `SKILL.md`, Pawprint & `pawly.knowledge(...)` manifests + schema validation | **Hosted Production AWM** (`~20 ms`) across 661+ verified actions & your synced schemas |
-| **Execution & Routing** | Local handler execution, human approval pauses (`handoff_required`) & 2-tool MCP bridge | **0-LLM Instant Chaining & Smart BYOM Routing** powering τ³-bench World #1 accuracy |
+| **Core AWM Engine** | Local `@pawly.skill`, OpenAPI, MCP, `SKILL.md`, Pawprint & `pawly.knowledge(...)` manifests + schema validation | **Core Hosted AWM** (`~20 ms`) across 661+ verified actions & your synced schemas |
+| **Latency & Cost Optimization** | Local handler execution, human approval pauses (`handoff_required`) & 2-tool MCP bridge | **~20 ms Fast Action Paths & Smart BYOM Routing** (`2.7×` faster, up to `8×` lower LLM cost, τ³-bench World #1) |
 | **Platform Skills & Auth** | Register your own custom tools & credentials locally | **1-Click Anti-Ban Platform Skills** (X, Google Calendar, Telegram) with encrypted Vault & OAuth App Pool sharding |
 | **User Personalization** | Pass `user_id` & manage memories via SDK/CLI | **Cross-Session Adaptive User-Habit Engine** that learns user habits from real feedback & respects explicit vetoes |
 | **IP & Observability** | Local `.pawly/receipts.jsonl` audit logs | **Pawly SkillShield** isolated execution + centralized console at [developer.aploy.ai](https://developer.aploy.ai/pawly) |

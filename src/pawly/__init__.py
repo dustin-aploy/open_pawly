@@ -1,4 +1,4 @@
-"""Pawly — Official Python SDK, CLI & MCP Client for Pawly Action Infrastructure (zero dependencies)."""
+"""Pawly — Agent System 1 powered by core AWM (official Python SDK, CLI & MCP client, zero dependencies)."""
 
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
 

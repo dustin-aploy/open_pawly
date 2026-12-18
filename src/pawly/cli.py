@@ -143,7 +143,7 @@ inputs:
     ),
 }
 
-_AGENT_PROMPT_TEMPLATE = """You are integrating Pawly (Official Python SDK & CLI — Cloud Brain, Local Hands, zero source upload).
+_AGENT_PROMPT_TEMPLATE = """You are integrating Pawly (Agent System 1 — powered by core ~20ms AWM, zero source upload).
 
 When registering local skills in this repository, follow these schema conventions:
   1. Verb-noun `snake_case` naming (e.g. `search_products`, `issue_refund`, `track_order_shipment`).
@@ -176,7 +176,7 @@ Quick integration flow:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pawly",
-        description="Pawly CLI — Official SDK & MCP Client for Pawly Action Infrastructure (zero source upload).",
+        description="Pawly CLI — Agent System 1 SDK & MCP Client powered by core AWM (zero source upload).",
     )
     parser.add_argument("-V", "--version", action="version", version=f"pawly {__version__}")
 

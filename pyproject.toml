@@ -6,7 +6,7 @@ backend-path = ["."]
 [project]
 name = "pawly"
 version = "0.7.0"
-description = "Pawly — Official Python SDK, CLI & MCP Client for Pawly Action Infrastructure (zero dependencies)."
+description = "Pawly — Agent System 1 powered by core AWM (official Python SDK, CLI & MCP client, zero dependencies)."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
