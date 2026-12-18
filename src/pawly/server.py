@@ -36,7 +36,7 @@ def handle_mcp_request(app: PawlyApp, msg: dict[str, Any]) -> dict[str, Any] | N
             return _ok({
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}, "prompts": {}},
-                "serverInfo": {"name": "pawly-mcp", "version": "0.7.0"},
+                "serverInfo": {"name": "pawly-mcp", "version": "0.7.1"},
             })
         if method == "ping":
             return _ok({})

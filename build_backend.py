@@ -42,7 +42,7 @@ def _metadata_text() -> str:
         "Metadata-Version: 2.1",
         f"Name: {PROJECT_NAME}",
         f"Version: {VERSION}",
-        "Summary: Pawly — Official Python SDK, CLI & MCP Client for Pawly Action Infrastructure (zero dependencies).",
+        "Summary: Pawly — Agent System 1 powered by core ~20ms AWM (official Python SDK, CLI & MCP client, zero dependencies).",
         "Home-page: https://developer.aploy.ai/pawly",
         "Project-URL: Repository, https://github.com/dustin-aploy/pawly",
         "Project-URL: Issues, https://github.com/dustin-aploy/pawly/issues",
