@@ -38,78 +38,151 @@
 
 ## Quickstart
 
-Zero external dependencies · Pure Python 3.10+ · **Cloud Brain, Local Hands** (your handler code and credentials never leave your machine).
+Zero external dependencies · Pure Python 3.10+ · **Zero YAML required** · **Cloud Brain, Local Hands** (your handler code and credentials never leave your machine).
+
+### Recommended Path — Add Agent System 1 to Your Python Agent (3 Steps)
+
+#### 1. Install & Sign In
 
 ```bash
-pip install -U pawly
-pawly login
+pip install -U pawly && pawly login
 ```
 
-### 1. Python SDK — Register Skills & Knowledge Bases in 3 Steps
+*(500 free Task Runs/month, no credit card required.)*
+
+#### 2. Register Your Skills & Policies (Unified Across All Formats)
+
+Whether your tools are Python functions (`@pawly.skill`), a local folder, OpenAPI JSON, MCP JSON, or `SKILL.md`, register them once through **`pawly.register(...)`** — all formats share the exact same runtime interface:
 
 ```python
 import pawly
 
-@pawly.skill(domain="Commerce", description="Search local catalog products by query and max price.")
-def search_products(query: str, max_price: float = 350.0) -> dict: ...
+@pawly.skill(description="Search local catalog products by query and max price.")
+def search_products(query: str, max_price: float = 350.0) -> dict:
+    return {"results": [{"sku": "WH-1000XM5", "price": 298.0}]}
 
 @pawly.skill(
-    domain="Commerce",
     description="Place a checkout order for a SKU (pauses for explicit user approval).",
     write=True,
     require_approval=True,
     approval_reason="Confirm SKU, quantity, and total amount with the user.",
 )
-def place_order(sku: str, quantity: int = 1) -> dict: ...
+def place_order(sku: str, quantity: int = 1) -> dict:
+    return {"status": "order_submitted", "sku": sku, "quantity": quantity}
 
-# Register local skills & knowledge docs (schema-only sync — code & secrets stay local)
-app = pawly.connect(
-    skills=[search_products, place_order],
-    knowledge=pawly.knowledge("./policies", name="store_policies"),
+# Unified registration (zero YAML) — mix Python functions, directories, OpenAPI, MCP, SKILL.md & policies:
+app = pawly.register(
+    skills=[search_products, place_order],   # Or pass "./skills", "./orders_openapi.json", etc.
+    knowledge="./policies",                  # Optional: mount local policy/SOP docs
 )
-
-# Pawly Cloud plans & routes -> safe local reads execute -> sensitive writes pause for approval
-res = app.achieve("Find wireless headphones under 350 USD and place an order", user_id="usr_alice")
-if res.status == "handoff_required":
-    final = app.resume(res.run_id, approved=True, arguments={"sku": "WH-1000XM5", "quantity": 1})
 ```
 
-<details>
-<summary><strong>Drop into LangGraph, OpenAI Agents SDK, CrewAI, or custom Python loops (2 lines)</strong></summary>
+#### 3. Plug Into Your Existing Agent & Run
+
+Swap 30+ raw tools for Pawly's **2 takeover tools** (`pawly_run`, `pawly_approve`). Your System Prompt stays **100% untouched (0-byte invasion)** — and you can even downgrade your System-2 LLM to a lightweight model for **8× lower cost**:
 
 ```python
-# Pattern A: Expose ONLY 2 takeover tools (`pawly_run`, `pawly_approve`) — 0-byte prompt bloat
-tools = app.takeover_callables()
+from langgraph.prebuilt import create_react_agent  # Also works with OpenAI Agents SDK, CrewAI, etc.
 
-# Pattern B: Guard existing Python tool functions directly with Pawly Cloud routing & write approval
-toolbox = pawly.wrap_agent_tools([search_products, place_order])
-guarded_tools = toolbox.as_callables()
+# ❌ Before: 30+ raw tools stuffed into an expensive model (slow & costly)
+# agent = create_react_agent("openai:gpt-6.1-sol", tools=[search_products, place_order, ...], prompt=YOUR_PROMPT)
+
+# ✅ After: expose only Pawly's 2 takeover tools — keep your prompt untouched
+agent = create_react_agent(
+    model="openai:gpt-6-luna",               # Lightweight System-2 LLM + Pawly (System 1) beats bare Sol
+    tools=app.takeover_callables(),          # Only [pawly_run, pawly_approve] exposed
+    prompt=YOUR_SYSTEM_PROMPT,               # 0 bytes added to your system prompt
+)
+
+# Run your Agent normally:
+res = agent.invoke({
+    "messages": [("user", "Find wireless headphones under $350 and place an order")]
+})
+print(res["messages"][-1].content)
+```
+
+**What happens at runtime:**
+1. Your **Agent (System 2)** receives the user message and calls `pawly_run(task="...")`.
+2. **Pawly (Agent System 1 · Core AWM)** plans in `~20 ms`, executes `search_products` locally (and searches `./policies` if needed), then pauses before `place_order` and returns `status="needs_approval"`.
+3. Your Agent asks the user to confirm (*"Found WH-1000XM5 for $298 — place the order?"*), then calls `pawly_approve(approval_id, approved=True)` to execute locally and log a signed receipt.
+
+---
+
+### Other Agent Hosts & Patterns
+
+<details>
+<summary><strong>A. Raw OpenAI / Anthropic / DeepSeek / vLLM Loop (No Framework)</strong></summary>
+
+```python
+import json, pawly
+from openai import OpenAI
+
+app = pawly.register(skills=[search_products, place_order], knowledge="./policies")
+client = OpenAI()
+
+resp = client.chat.completions.create(
+    model="gpt-6-luna",
+    messages=[{"role": "user", "content": "Find headphones under $350 and place an order"}],
+    tools=app.openai_tools(),  # Or app.anthropic_tools() for Claude
+)
+for tc in resp.choices[0].message.tool_calls or []:
+    out = app.call_takeover_tool(tc.function.name, json.loads(tc.function.arguments))
+    # Append tool result to messages; on status == "needs_approval", ask user & call pawly_approve
 ```
 
 </details>
 
-### 2. CLI & MCP Takeover — Cursor, Claude Code, Codex, OpenClaw & Dify
+<details>
+<summary><strong>B. Cursor, Claude Code, Codex, OpenClaw &amp; Dify (MCP · Zero Python, Zero YAML)</strong></summary>
 
-Scaffold `pawly.yaml`, starter `skills/` (`@pawly.skill`, OpenAPI, MCP JSON, `SKILL.md`, Pawprint), and sample `policies/` docs, then validate &amp; register locally in 5 seconds:
+Register your local tools/docs once (or skip step 2 to use Pawly's 1-Click Cloud Platform Skills directly):
 
 ```bash
-pawly init
-pawly register --config pawly.yaml
-pawly doctor
+pip install -U pawly && pawly login
+pawly register ./skills --knowledge ./policies   # Optional: register your local tools & docs
 ```
 
-Mount **only `pawly`** in your MCP host config instead of exposing 30 raw tools to your agent:
+Mount **`pawly`** in your MCP host config — **no YAML or `--config` flag needed**:
 
 ```json
 {
   "mcpServers": {
     "pawly": {
       "command": "pawly",
-      "args": ["mcp", "--config", "./pawly.yaml"]
+      "args": ["mcp"]
     }
   }
 }
 ```
+
+</details>
+
+<details>
+<summary><strong>C. Guard Existing Tool Functions Without Changing Tool Names (1-Line Wrapper)</strong></summary>
+
+```python
+# Keep your existing tool names intact while enforcing Pawly routing & write approval gates:
+guarded_tools = pawly.wrap_agent_tools([search_products, place_order]).as_callables()
+```
+
+</details>
+
+<details>
+<summary><strong>D. Standalone Test / CLI (Without Starting a Host Agent)</strong></summary>
+
+```python
+# Unified run/approve API across Python functions, OpenAPI HTTP, knowledge docs & bound handlers:
+out = app.run("Find wireless headphones under 350 USD and place an order", user_id="usr_alice")
+if out.needs_approval:
+    out = app.approve(out.approval.id, approved=True, arguments={"sku": "WH-1000XM5", "quantity": 1})
+```
+
+```bash
+# Or test directly from your terminal (run `pawly init` first if you want starter sample files):
+pawly achieve "Find wireless headphones under 350 USD and place an order"
+```
+
+</details>
 
 ---
 
@@ -188,15 +261,15 @@ This repository (`pawly`) is the **official Apache-2.0 client SDK, CLI & MCP bri
 
 | Command | What it does |
 | :--- | :--- |
-| `pawly init --spec all` | Scaffold `.pawly/`, `pawly.yaml`, sample policy docs & multi-spec skill templates |
-| `pawly register --config pawly.yaml` | Validate and register all local skills & knowledge bases into `.pawly/registry.json` |
-| `pawly list` / `pawly doctor` | Inspect registered skills & knowledge manifests and check schema & auth health |
 | `pawly login` / `pawly whoami` | Connect your workspace to **Pawly Cloud** via 1-click browser auth (zero source upload) |
-| `pawly route "<goal>"` | Dry-run multi-step planning via Pawly Cloud without side effects |
-| `pawly achieve "<goal>"` / `pawly resume <run_id>` | Execute safe local reads, pause sensitive writes for confirmation, and resume on approval |
+| `pawly register ./skills --knowledge ./policies` | Validate &amp; register local skills (`.py`, OpenAPI, MCP, `SKILL.md`, Pawprint) and policy docs — zero YAML required |
+| `pawly mcp` | Launch the MCP JSON-RPC 2.0 stdio bridge (`pawly_run` &amp; `pawly_approve`) for Cursor / Claude Code |
+| `pawly list` / `pawly doctor` | Inspect registered skills &amp; knowledge manifests and check schema &amp; auth health |
+| `pawly route "<goal>"` | Dry-run multi-step planning via Pawly's core AWM without side effects |
+| `pawly achieve "<goal>"` / `pawly resume <run_id>` | Standalone CLI test: run safe local reads, pause sensitive writes for confirmation, and resume on approval |
 | `pawly exec <skill>` | Invoke a single locally registered Python skill under local approval boundaries |
-| `pawly mcp --config pawly.yaml` | Launch the MCP JSON-RPC 2.0 stdio bridge (`pawly_run` & `pawly_approve`) |
 | `pawly memory` / `pawly receipts` | Manage per-user memories in Pawly Cloud or inspect local JSONL audit receipts |
+| `pawly init` | *(Optional)* Generate starter sample skills, docs &amp; an optional declarative `pawly.yaml` for team CI |
 
 ---
 

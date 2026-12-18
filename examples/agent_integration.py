@@ -26,10 +26,13 @@ def issue_refund(order_id: str, amount_usd: float) -> dict:
 
 
 def main() -> None:
-    # Pattern 1: Expose ONLY 2 takeover tools (`pawly_run`, `pawly_approve`) to your agent
-    app = pawly.connect(skills=[get_order_status, issue_refund])
+    # Pattern 1 (Recommended): Register once with `pawly.register`, then pass
+    # `app.takeover_callables()` into LangGraph / OpenAI Agents / CrewAI
+    # (or `app.openai_tools()` into a raw OpenAI/Anthropic/vLLM loop).
+    app = pawly.register(skills=[get_order_status, issue_refund])
     takeover_tools = app.takeover_callables()
     print("Takeover callables:", [fn.__name__ for fn in takeover_tools])
+    print("OpenAI tool names:", [t["function"]["name"] for t in app.openai_tools()])
     print("Host runtime prompt:\n" + app.runtime_prompt(lang="en"))
 
     # Pattern 2: Wrap existing callables directly with local approval guards + Pawly Cloud routing

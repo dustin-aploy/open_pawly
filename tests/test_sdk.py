@@ -219,3 +219,152 @@ def test_zero_core_engine_modules_in_public_sdk() -> None:
     """Guardrail ensuring no core engine/routing/bandit/calibrator internals exist in public pawly."""
     for forbidden in ("Engine", "MODEL_CATALOG", "ModelTelemetry", "CalibrationReport", "classify_task_complexity"):
         assert not hasattr(pawly, forbidden), f"Unexpected core symbol exported: {forbidden}"
+
+
+def test_unified_pawly_register_and_cross_format_execution(tmp_path: Path) -> None:
+    """Verify pawly.register() + uniform execution for Python, knowledge_doc, bound MCP spec, OpenAPI HTTP & openai_tools."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    # 1. Local mock HTTP server for OpenAPI HTTP execution test
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = json.dumps({"order_id": "ORD-42", "status": "shipped"}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        docs_dir = tmp_path / "policies"
+        docs_dir.mkdir()
+        (docs_dir / "refund_policy.md").write_text(
+            "# Refund Policy\n\nDelivered items can be refunded within 30 days with full receipt.\n",
+            encoding="utf-8",
+        )
+
+        openapi_file = tmp_path / "orders_openapi.json"
+        openapi_file.write_text(
+            json.dumps(
+                {
+                    "openapi": "3.1.0",
+                    "info": {"title": "Orders API", "version": "1.0.0"},
+                    "servers": [{"url": f"http://127.0.0.1:{port}"}],
+                    "paths": {
+                        "/orders/{order_id}": {
+                            "get": {
+                                "operationId": "get_order_http",
+                                "summary": "Fetch order status over HTTP by order_id.",
+                                "parameters": [
+                                    {"name": "order_id", "in": "path", "required": True, "schema": {"type": "string"}}
+                                ],
+                            }
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        mcp_file = tmp_path / "custom_mcp.json"
+        mcp_file.write_text(
+            json.dumps(
+                {
+                    "tools": [
+                        {
+                            "name": "lookup_loyalty_tier",
+                            "description": "Look up customer loyalty tier by email address.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {"email": {"type": "string"}},
+                                "required": ["email"],
+                            },
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        fake = _FakeCloudClient(
+            steps=[
+                {"step": 1, "skill": "search_products", "operation": "read", "requires_handoff": False},
+                {"step": 2, "skill": "kb_refund_policy", "operation": "knowledge", "requires_handoff": False},
+                {"step": 3, "skill": "get_order_http", "operation": "read", "requires_handoff": False},
+                {"step": 4, "skill": "lookup_loyalty_tier", "operation": "read", "requires_handoff": False},
+            ]
+        )
+
+        # Unified `pawly.register(...)` accepts Python functions + OpenAPI + MCP + string knowledge path
+        app = pawly.register(
+            skills=[search_products, openapi_file, mcp_file],
+            knowledge=docs_dir,
+            handlers={"lookup_loyalty_tier": lambda email="alice@example.com": {"tier": "gold", "email": email}},
+            workspace=tmp_path / ".pawly",
+            client=fake,  # type: ignore[arg-type]
+        )
+
+        # OpenAI & Anthropic function-calling schemas ready for raw LLM loops
+        oai_tools = app.openai_tools()
+        assert [t["function"]["name"] for t in oai_tools] == ["pawly_run", "pawly_approve"]
+        ant_tools = app.anthropic_tools()
+        assert [t["name"] for t in ant_tools] == ["pawly_run", "pawly_approve"]
+
+        # Uniform execution via `app.run(...)` across all 4 formats!
+        out = app.run(
+            "Check refund policy, order ORD-42, and loyalty tier",
+            arguments={"order_id": "ORD-42", "email": "alice@example.com"},
+        )
+        assert out.status == "completed"
+        assert len(out.executed_steps) == 4
+        assert out.executed_steps[0]["status"] == "completed"  # python_skill
+        assert out.executed_steps[1]["status"] == "completed"  # knowledge_doc local retrieval
+        assert "30 days" in out.executed_steps[1]["result"]["excerpts"][0]
+        assert out.executed_steps[2]["status"] == "completed"  # openapi_http real HTTP GET
+        assert out.executed_steps[2]["result"]["order_id"] == "ORD-42"
+        assert out.executed_steps[3]["status"] == "completed"  # bound mcp_tool handler
+        assert out.executed_steps[3]["result"]["tier"] == "gold"
+    finally:
+        server.shutdown()
+
+
+def test_zero_yaml_cli_register(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Verify `pawly register ./skills --knowledge ./policies` works with zero YAML."""
+    skills_dir = tmp_path / "skills"
+    skills_dir.mkdir()
+    (skills_dir / "shop.py").write_text(
+        'import pawly\n\n'
+        '@pawly.skill(description="Search catalog products by query string.")\n'
+        'def search_catalog(query: str) -> dict:\n'
+        '    return {"query": query}\n',
+        encoding="utf-8",
+    )
+    docs_dir = tmp_path / "policies"
+    docs_dir.mkdir()
+    (docs_dir / "returns.md").write_text("# Returns\n30-day return window.\n", encoding="utf-8")
+
+    rc = cli_main(
+        [
+            "register",
+            str(skills_dir),
+            "--knowledge",
+            str(docs_dir),
+            "--workspace",
+            str(tmp_path / ".pawly"),
+            "--json",
+        ]
+    )
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == "registered"
+    assert data["skill_count"] == 1
+    assert data["knowledge_doc_count"] == 1

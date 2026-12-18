@@ -40,19 +40,22 @@ def place_order(sku: str, quantity: int = 1) -> dict:
 
 def main() -> None:
     docs_dir = Path(__file__).parent / "docs"
-    app = pawly.connect(
+    app = pawly.register(
         skills=[search_products, place_order],
-        knowledge=pawly.knowledge(docs_dir, name="store_policies"),
+        knowledge=docs_dir,
     )
 
     report = app.registration_report()
     print(report.summary())
 
-    result = app.achieve("Find wireless headphones under 350 USD and place an order")
+    # Plug into your existing Agent:
+    #   agent = create_react_agent("openai:gpt-6-luna", tools=app.takeover_callables())
+    # Or run a standalone test directly:
+    result = app.run("Find wireless headphones under 350 USD and place an order")
     print(f"Status: {result.status} | Run ID: {result.run_id}")
-    if result.status == "handoff_required" and result.pending_handoff:
-        print(f"Approval required before `{result.pending_handoff['skill']}`: {result.pending_handoff['reason']}")
-        final = app.resume(result.run_id, approved=True, arguments={"sku": "WH-1000XM5", "quantity": 1})
+    if result.needs_approval and result.approval:
+        print(f"Approval required before `{result.approval.tool}`: {result.approval.reason}")
+        final = app.approve(result.approval.id, approved=True, arguments={"sku": "WH-1000XM5", "quantity": 1})
         print(f"Resumed status: {final.status} | Executed steps: {len(final.executed_steps)}")
     elif result.status == "login_required":
         print("Run `pawly login` to connect your workspace to Pawly Cloud.")

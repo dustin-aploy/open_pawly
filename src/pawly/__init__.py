@@ -15,6 +15,7 @@ from .app import (
     RunOutcome,
     SkillValidationIssue,
     connect,
+    register,
     runner,
     validate_local_skills,
 )
@@ -46,6 +47,7 @@ from .server import handle_mcp_request, run_mcp_stdio
 __all__ = [
     "__version__",
     # Primary SDK entrypoints
+    "register",
     "connect",
     "runner",
     "skill",

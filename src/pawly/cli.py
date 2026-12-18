@@ -152,24 +152,28 @@ When registering local skills in this repository, follow these schema convention
   4. Safety boundary: mark financial/external/irreversible writes with `write=True, require_approval=True`.
   5. Keep all credentials in local environment variables — never embed secrets in descriptions or schema files.
 
-Quick integration flow:
-1. Install Pawly:
-   pip install -U pawly
+Quick integration flow (zero YAML required):
+1. Install Pawly & sign in:
+   pip install -U pawly && pawly login
 
-2. Initialize workspace, `pawly.yaml`, starter skills & sample policy docs:
-   pawly init --spec all
-   pawly register --config pawly.yaml --json
+2. Register your local skills & policy docs (Python, OpenAPI, MCP JSON, SKILL.md, Pawprint):
+   pawly register ./skills --knowledge ./policies --json
+   (Or run `pawly init` if you want starter sample skills first.)
 
-3. Verify local schema health & Pawly Cloud connection:
+3. Verify local schema health:
    pawly doctor --json
-   pawly login
 
-4. Plan (dry-run) or execute workflows via Pawly Cloud while keeping code & secrets 100% local:
+4. Plug into your existing Agent:
+   - Python Agent (LangGraph / OpenAI Agents / CrewAI): pass `tools=app.takeover_callables()`
+   - Raw OpenAI / Anthropic loop: pass `tools=app.openai_tools()` / `app.anthropic_tools()`
+   - Cursor / Claude Code (MCP): configure `"command": "pawly", "args": ["mcp"]`
+
+5. Standalone CLI dry-run / test:
    pawly route "find wireless headphones under 350 USD and place an order" --json
    pawly achieve "find wireless headphones under 350 USD and place an order" --json
    (If status is "handoff_required", confirm with the user and run `pawly resume <run_id> --approve --json`.)
 
-5. Inspect local audit receipts:
+6. Inspect local audit receipts:
    pawly receipts --limit 10 --json"""
 
 
@@ -362,22 +366,41 @@ def _format_quota_banner(result: dict[str, Any]) -> str:
 
 
 def _build_app_from_args(args: argparse.Namespace, *, strict: bool = False) -> PawlyApp:
-    if getattr(args, "config", None):
+    explicit_config = getattr(args, "config", None)
+    skills_arg = getattr(args, "skills", None) or []
+    knowledge_arg = getattr(args, "knowledge", None) or []
+    ws_name = getattr(args, "workspace", DEFAULT_WORKSPACE)
+
+    if explicit_config:
         return PawlyApp.from_config(
-            args.config,
-            workspace=getattr(args, "workspace", None) if getattr(args, "workspace", DEFAULT_WORKSPACE) != DEFAULT_WORKSPACE else None,
+            explicit_config,
+            workspace=ws_name if ws_name != DEFAULT_WORKSPACE else None,
             api_key=getattr(args, "api_key", None),
             cloud_url=getattr(args, "cloud_url", None),
             strict=strict,
         )
+
+    # Zero-YAML default: load `.pawly/` directly; only auto-load `./pawly.yaml` if present
+    # and no explicit paths or existing `.pawly/registry.json` are already configured.
+    default_cfg = Path("pawly.yaml")
+    ws_registry = Path(ws_name) / "registry.json"
+    if not skills_arg and not knowledge_arg and not ws_registry.exists() and default_cfg.exists():
+        return PawlyApp.from_config(
+            default_cfg,
+            workspace=ws_name if ws_name != DEFAULT_WORKSPACE else None,
+            api_key=getattr(args, "api_key", None),
+            cloud_url=getattr(args, "cloud_url", None),
+            strict=strict,
+        )
+
     app = PawlyApp(
-        workspace=getattr(args, "workspace", DEFAULT_WORKSPACE),
+        workspace=ws_name,
         api_key=getattr(args, "api_key", None),
         cloud_url=getattr(args, "cloud_url", None),
     )
-    for sp in (getattr(args, "skills", None) or []):
+    for sp in skills_arg:
         app.registry.register_path(sp)
-    for kp in (getattr(args, "knowledge", None) or []):
+    for kp in knowledge_arg:
         app.register_knowledge(kp, name=Path(kp).stem or "default")
     if strict:
         report = app.registration_report()
@@ -453,23 +476,22 @@ def _cmd_init(args: argparse.Namespace) -> int:
         "registered_skills": registered_skills,
         "registered_knowledge_docs": registered_docs,
         "next_steps": [
-            "pawly register --config pawly.yaml",
-            "pawly doctor",
             "pawly login",
             'pawly achieve "find wireless headphones under 350 USD and place an order"',
+            "pawly mcp",
         ],
     }
     lines = [
         f"Initialized Pawly workspace at {ws_dir} (spec: {args.spec})",
-        f"Registered {registered_skills} skill(s) and {registered_docs} knowledge doc(s), and scaffolded pawly.yaml (zero source upload).",
+        f"Registered {registered_skills} starter skill(s) and {registered_docs} policy doc(s) locally (zero source upload).",
     ]
     if created:
         lines.append("Created:")
         lines.extend(f"  - {p}" for p in created)
     lines.append("Next:")
-    lines.append("  pawly register --config pawly.yaml")
     lines.append("  pawly login")
     lines.append('  pawly achieve "find wireless headphones under 350 USD and place an order"')
+    lines.append("  pawly mcp   # attach to Cursor / Claude Code (no config flag needed)")
     _emit(payload, as_json=args.json, human_lines=lines)
     return 0
 
@@ -574,16 +596,20 @@ def _cmd_billing(args: argparse.Namespace) -> int:
 
 
 def _cmd_register(args: argparse.Namespace) -> int:
-    if getattr(args, "config", None):
+    config_path = getattr(args, "config", None)
+    if not config_path and not args.path and not args.knowledge and Path("pawly.yaml").exists():
+        config_path = "pawly.yaml"
+
+    if config_path:
         app = PawlyApp.from_config(
-            args.config,
+            config_path,
             workspace=args.workspace if args.workspace != DEFAULT_WORKSPACE else None,
             strict=False,
         )
         report = app.registration_report()
         payload = {
             "status": "registered" if report.passed else "contract_failed",
-            "config": str(Path(args.config).resolve()),
+            "config": str(Path(config_path).resolve()),
             "workspace": str(app.registry.workspace_dir.resolve()),
             "models": app.models,
             "mode": app.mode,
@@ -596,7 +622,7 @@ def _cmd_register(args: argparse.Namespace) -> int:
         return 0 if report.passed else 2
 
     if not args.path and not args.knowledge:
-        raise ValueError("Provide a skill path (`pawly register ./skills`), `--knowledge ./docs`, or `--config pawly.yaml`.")
+        raise ValueError("Provide a skill path (`pawly register ./skills`) or `--knowledge ./policies`.")
 
     app = PawlyApp(workspace=args.workspace)
     skill_records = app.registry.register_path(args.path) if args.path else []

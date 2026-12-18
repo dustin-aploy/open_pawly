@@ -1,12 +1,13 @@
-"""High-level Python SDK for Pawly (Cloud Brain, Local Hands — zero local engine).
+"""High-level Python SDK for Pawly — Agent System 1 powered by core ~20ms AWM.
 
-Register local skills & knowledge bases, connect to Pawly Cloud with one command
-(`pawly login` or `PAWLY_API_KEY`), and execute multi-step workflows with local
-safety boundaries and audit receipts:
+Register local skills & knowledge bases once (`pawly.register`), then plug Pawly's
+2 takeover tools (`app.takeover_callables()` / `app.openai_tools()`) directly into
+your existing Agent (LangGraph, OpenAI Agents SDK, CrewAI, or custom LLM loops):
 
     import pawly
+    from langgraph.prebuilt import create_react_agent
 
-    @pawly.skill(description="Search local catalog products by query and max price.")
+    @pawly.skill(description="Search catalog products by query and max price.")
     def search_products(query: str, max_price: float = 350.0) -> dict:
         return {"results": [...]}
 
@@ -18,13 +19,19 @@ safety boundaries and audit receipts:
     def place_order(sku: str, quantity: int = 1) -> dict:
         return {"status": "order_submitted", "sku": sku, "quantity": quantity}
 
-    app = pawly.connect(
+    # 1. Unified registration (Python functions, folders, OpenAPI, MCP, SKILL.md, policies)
+    app = pawly.register(
         skills=[search_products, place_order],
-        knowledge=pawly.knowledge("./policies"),
+        knowledge="./policies",
     )
-    res = app.achieve("Find wireless headphones under 350 USD and place an order")
-    if res.status == "handoff_required":
-        final = app.resume(res.run_id, approved=True, arguments={"sku": "WH-1000XM5"})
+
+    # 2. Plug into your existing Agent (only 2 tools exposed, 0-byte prompt invasion)
+    agent = create_react_agent(
+        model="openai:gpt-6-luna",
+        tools=app.takeover_callables(),
+        prompt=YOUR_SYSTEM_PROMPT,
+    )
+    res = agent.invoke({"messages": [("user", "Find headphones under $350 and place an order")]})
 """
 
 from __future__ import annotations
@@ -35,12 +42,14 @@ import inspect
 import json
 from pathlib import Path
 import re
+from time import perf_counter
 from typing import Any, Callable, Iterable, Mapping
+from urllib import error as urllib_error, parse as urllib_parse, request as urllib_request
 import uuid
 
 from .cloud_client import CloudAWMClient
 from .knowledge import KnowledgeSource, knowledge as build_knowledge
-from .local_registry import LocalRegistry, LocalSkillRecord
+from .local_registry import LocalRegistry, LocalSkillRecord, _slug_name
 
 _GENERIC_NAMES = frozenset({"run", "helper", "handle", "execute", "process", "do_it", "do_stuff", "test", "main", "fn", "func"})
 _SECRET_LEAK_RE = re.compile(
@@ -248,6 +257,182 @@ def _filter_callable_kwargs(fn: Callable[..., Any], provided: dict[str, Any], go
     return bound, missing
 
 
+def _search_local_knowledge(
+    rec: LocalSkillRecord,
+    query: str,
+    knowledge_sources: list[KnowledgeSource],
+) -> dict[str, Any]:
+    """Execute zero-dependency local retrieval for a registered knowledge document or retriever."""
+    for ks in knowledge_sources:
+        if ks.retriever is not None and _slug_name(f"kb_{ks.name}") == rec.name:
+            out = ks.retriever(query)
+            return {"skill": rec.name, "title": rec.label, "query": query, "result": out}
+
+    source_path = Path(rec.source_path) if rec.source_path else None
+    if source_path is None or not source_path.exists() or not source_path.is_file():
+        return {
+            "skill": rec.name,
+            "title": rec.label,
+            "query": query,
+            "excerpts": [rec.description],
+        }
+
+    text = source_path.read_text(encoding="utf-8", errors="ignore").strip()
+    tokens = [t for t in re.findall(r"[a-z0-9\u4e00-\u9fff]{2,}", query.lower()) if len(t) >= 2]
+    raw_blocks = [c.strip() for c in re.split(r"\n\s*\n+", text) if c.strip()] or [text]
+    chunks: list[str] = []
+    pending_heading = ""
+    for block in raw_blocks:
+        if block.startswith("#") and "\n" not in block and len(block) < 120:
+            pending_heading = f"{pending_heading}\n{block}".strip() if pending_heading else block
+        else:
+            chunks.append(f"{pending_heading}\n{block}".strip() if pending_heading else block)
+            pending_heading = ""
+    if pending_heading:
+        chunks.append(pending_heading)
+    scored: list[tuple[int, int, str]] = []
+    for idx, chunk in enumerate(chunks):
+        low = chunk.lower()
+        hits = sum(1 for tok in tokens if tok in low)
+        scored.append((hits, -idx, chunk))
+    scored.sort(reverse=True)
+    top_chunks = [c[:500] for _, _, c in scored[:3]]
+    return {
+        "skill": rec.name,
+        "title": rec.label,
+        "source": str(source_path),
+        "query": query,
+        "excerpts": top_chunks,
+    }
+
+
+def _execute_openapi_http(
+    rec: LocalSkillRecord,
+    provided_args: dict[str, Any],
+    *,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Execute a registered OpenAPI HTTP operation locally using Python stdlib urllib."""
+    spec_path = Path(rec.source_path) if rec.source_path else None
+    if spec_path is None or not spec_path.exists():
+        return {
+            "skill": rec.name,
+            "status": "planned_only",
+            "format": "openapi_http",
+            "note": "OpenAPI spec file not found on disk; bind a local handler via app.bind(name, fn).",
+        }
+    try:
+        spec = json.loads(spec_path.read_text(encoding="utf-8", errors="ignore"))
+    except Exception:
+        return {
+            "skill": rec.name,
+            "status": "planned_only",
+            "format": "openapi_http",
+            "note": "Could not parse OpenAPI JSON; bind a local handler via app.bind(name, fn).",
+        }
+
+    servers = spec.get("servers") if isinstance(spec, dict) else None
+    base_url = ""
+    if isinstance(servers, list) and servers and isinstance(servers[0], dict):
+        base_url = str(servers[0].get("url") or "").strip().rstrip("/")
+    if not base_url or not base_url.startswith(("http://", "https://")):
+        return {
+            "skill": rec.name,
+            "status": "planned_only",
+            "format": "openapi_http",
+            "note": "OpenAPI spec has no http(s) servers[0].url; add a server URL or bind a handler via app.bind(name, fn).",
+        }
+
+    matched_method = ""
+    matched_path = ""
+    matched_op: dict[str, Any] = {}
+    for rpath, methods in (spec.get("paths") or {}).items():
+        if not isinstance(methods, dict):
+            continue
+        for method, op_obj in methods.items():
+            if not isinstance(op_obj, dict):
+                continue
+            op_id = str(op_obj.get("operationId") or f"{method}_{rpath}").strip()
+            if _slug_name(op_id) == rec.name:
+                matched_method = method.upper()
+                matched_path = str(rpath)
+                matched_op = op_obj
+                break
+        if matched_method:
+            break
+
+    if not matched_method:
+        return {
+            "skill": rec.name,
+            "status": "planned_only",
+            "format": "openapi_http",
+            "note": f'Operation "{rec.name}" not found in {spec_path.name}.',
+        }
+
+    args = dict(provided_args or {})
+    missing_path: list[str] = []
+    final_path = matched_path
+    for pname in re.findall(r"\{([^}]+)\}", matched_path):
+        if pname in args and args[pname] not in (None, ""):
+            final_path = final_path.replace("{" + pname + "}", urllib_parse.quote(str(args.pop(pname)), safe=""))
+        else:
+            missing_path.append(pname)
+    if missing_path:
+        return {
+            "skill": rec.name,
+            "status": "awaiting_arguments",
+            "format": "openapi_http",
+            "missing_parameters": missing_path,
+            "note": f"Pass required path parameter(s) {missing_path} to call {matched_method} {matched_path}.",
+        }
+
+    url = f"{base_url}{final_path}"
+    body_bytes: bytes | None = None
+    headers = {"Accept": "application/json", "User-Agent": "pawly-sdk/0.7"}
+    if matched_method in {"GET", "DELETE", "HEAD"}:
+        if args:
+            url = f"{url}?{urllib_parse.urlencode({k: str(v) for k, v in args.items()})}"
+    else:
+        body_bytes = json.dumps(args, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    t0 = perf_counter()
+    req = urllib_request.Request(url, data=body_bytes, headers=headers, method=matched_method)
+    try:
+        with urllib_request.urlopen(req, timeout=timeout) as resp:
+            raw_resp = resp.read().decode("utf-8", errors="ignore")
+            try:
+                parsed_resp: Any = json.loads(raw_resp) if raw_resp.strip() else {}
+            except json.JSONDecodeError:
+                parsed_resp = {"text": raw_resp[:2000]}
+            return {
+                "skill": rec.name,
+                "status": "completed",
+                "format": "openapi_http",
+                "http_status": int(getattr(resp, "status", 200)),
+                "latency_ms": max(1, round((perf_counter() - t0) * 1000)),
+                "result": parsed_resp,
+            }
+    except urllib_error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="ignore")[:500]
+        return {
+            "skill": rec.name,
+            "status": "error",
+            "format": "openapi_http",
+            "http_status": int(exc.code),
+            "latency_ms": max(1, round((perf_counter() - t0) * 1000)),
+            "error": err_body or str(exc),
+        }
+    except Exception as exc:
+        return {
+            "skill": rec.name,
+            "status": "error",
+            "format": "openapi_http",
+            "latency_ms": max(1, round((perf_counter() - t0) * 1000)),
+            "error": str(exc),
+        }
+
+
 def _parse_simple_config(path: Path) -> dict[str, Any]:
     """Parse JSON or flat/list YAML config (`pawly.yaml`) with zero third-party dependencies."""
     raw = path.read_text(encoding="utf-8")
@@ -298,6 +483,7 @@ class PawlyApp:
         skills: Iterable[Any] | None = None,
         skills_dir: str | Path | None = None,
         knowledge: Any = None,
+        handlers: Mapping[str, Callable[..., Any]] | None = None,
         models: Iterable[str] | None = None,
         mode: str | None = None,
         workspace: str | Path = ".pawly",
@@ -321,6 +507,18 @@ class PawlyApp:
                 self._register_one_skill(item)
         if knowledge is not None:
             self.register_knowledge(knowledge)
+        if handlers:
+            for name, fn in handlers.items():
+                self.bind(name, fn)
+
+    def bind(self, skill_name: str, handler: Callable[..., Any]) -> "PawlyApp":
+        """Bind a local Python callable to any registered skill spec (MCP/OpenAPI/SKILL.md/YAML)."""
+        if not callable(handler):
+            raise TypeError(f"Handler for '{skill_name}' must be callable.")
+        key = _slug_name(skill_name)
+        self.registry._live_handlers[key] = handler
+        self.registry._live_handlers[skill_name] = handler
+        return self
 
     def _register_one_skill(self, item: Any) -> Any:
         if callable(item):
@@ -506,6 +704,76 @@ class PawlyApp:
             raise FileNotFoundError(f'Run "{run_id}" not found under {self._runs_dir}.')
         return json.loads(path.read_text(encoding="utf-8"))
 
+    def _execute_step(
+        self,
+        step: dict[str, Any],
+        rec: LocalSkillRecord | None,
+        *,
+        goal: str,
+        provided_args: dict[str, Any],
+        approved: bool,
+    ) -> dict[str, Any]:
+        """Uniform execution across all registered skill formats (Python, bound handler, KB, OpenAPI, SKILL.md)."""
+        skill_name = str(step.get("skill") or "")
+        per_skill_args = provided_args.get(skill_name) if isinstance(provided_args.get(skill_name), dict) else provided_args
+
+        # 1. Local Python skill OR explicitly bound handler (`app.bind(...)`)
+        has_bound = rec is not None and (
+            rec.name in self.registry._live_handlers or skill_name in self.registry._live_handlers
+        )
+        if rec is not None and (rec.format == "python_skill" or has_bound):
+            handler = self.registry._load_handler(rec)
+            bound_kwargs, missing = _filter_callable_kwargs(handler, per_skill_args, goal)
+            if missing:
+                return {
+                    "skill": skill_name,
+                    "status": "awaiting_arguments",
+                    "missing_parameters": missing,
+                    "note": f"Pass required parameter(s) {missing} via arguments={{...}} to execute `{skill_name}`.",
+                }
+            run_out = self.registry.run(rec.name, bound_kwargs, approved=approved)
+            return {
+                "skill": skill_name,
+                "status": run_out["status"],
+                "latency_ms": run_out["latency_ms"],
+                "result": run_out["result"],
+            }
+
+        # 2. Knowledge document / custom retriever -> zero-dependency local retrieval
+        if rec is not None and (rec.format == "knowledge_doc" or rec.operation == "knowledge"):
+            t0 = perf_counter()
+            query_str = str(per_skill_args.get("query") or goal)
+            kb_res = _search_local_knowledge(rec, query_str, self.knowledge_sources)
+            return {
+                "skill": skill_name,
+                "status": "completed",
+                "format": "knowledge_doc",
+                "latency_ms": max(1, round((perf_counter() - t0) * 1000)),
+                "result": kb_res,
+            }
+
+        # 3. OpenAPI HTTP spec -> stdlib urllib HTTP execution
+        if rec is not None and rec.format == "openapi_http":
+            return _execute_openapi_http(rec, per_skill_args)
+
+        # 4. SKILL.md markdown workflow -> return workflow guidance directly to host agent
+        if rec is not None and rec.format == "skill_md" and rec.source_path and Path(rec.source_path).exists():
+            guide = Path(rec.source_path).read_text(encoding="utf-8", errors="ignore").strip()[:2000]
+            return {
+                "skill": skill_name,
+                "status": "completed",
+                "format": "skill_md",
+                "result": {"workflow_guide": guide, "source": rec.source_path},
+            }
+
+        # 5. Pure declarative spec (unbound MCP JSON / Pawprint YAML / Cloud skill)
+        return {
+            "skill": skill_name,
+            "status": "approved_planned_only" if approved else "planned_only",
+            "format": rec.format if rec else str(step.get("format") or "cloud_skill"),
+            "note": "Declarative spec; bind a local handler via app.bind(name, fn) or dispatch via your host runtime.",
+        }
+
     def achieve(
         self,
         goal: str,
@@ -517,7 +785,7 @@ class PawlyApp:
         requires_paid_skill: bool = False,
         user_id: str | None = None,
     ) -> AchieveResult:
-        """End-to-end execution: Pawly Cloud plans -> local safe reads run -> writes pause for approval."""
+        """End-to-end execution: Pawly Cloud plans -> safe reads run locally -> sensitive writes pause for approval."""
         run_id = f"run_{uuid.uuid4().hex[:12]}"
         plan = self.route(
             goal,
@@ -583,39 +851,8 @@ class PawlyApp:
                     message=str(pending["reason"]),
                 )
 
-            if rec is None or rec.format != "python_skill":
-                executed.append(
-                    {
-                        "skill": skill_name,
-                        "status": "planned_only",
-                        "format": rec.format if rec else str(step.get("format") or "cloud_skill"),
-                        "note": "Schema-only spec (MCP/OpenAPI/SKILL.md/YAML/KB); dispatch via your runtime adapter.",
-                    }
-                )
-                continue
-
-            handler = self.registry._load_handler(rec)
-            per_skill_args = provided_args.get(skill_name) if isinstance(provided_args.get(skill_name), dict) else provided_args
-            bound_kwargs, missing = _filter_callable_kwargs(handler, per_skill_args, goal)
-            if missing:
-                executed.append(
-                    {
-                        "skill": skill_name,
-                        "status": "awaiting_arguments",
-                        "missing_parameters": missing,
-                        "note": f"Pass required parameter(s) {missing} via arguments={{...}} to execute `{skill_name}`.",
-                    }
-                )
-                continue
-
-            run_out = self.registry.run(skill_name, bound_kwargs, approved=approved)
             executed.append(
-                {
-                    "skill": skill_name,
-                    "status": run_out["status"],
-                    "latency_ms": run_out["latency_ms"],
-                    "result": run_out["result"],
-                }
+                self._execute_step(step, rec, goal=goal, provided_args=provided_args, approved=approved)
             )
 
         final_status = "completed" if any(e.get("status") == "completed" for e in executed) else "planned"
@@ -662,35 +899,8 @@ class PawlyApp:
         for step in remaining:
             skill_name = str(step.get("skill") or "")
             rec = self.registry.get(skill_name)
-            if rec is None or rec.format != "python_skill":
-                executed.append(
-                    {
-                        "skill": skill_name,
-                        "status": "approved_planned_only",
-                        "format": rec.format if rec else str(step.get("format") or "cloud_skill"),
-                    }
-                )
-                continue
-            handler = self.registry._load_handler(rec)
-            per_skill_args = merged_args.get(skill_name) if isinstance(merged_args.get(skill_name), dict) else merged_args
-            bound_kwargs, missing = _filter_callable_kwargs(handler, per_skill_args, goal)
-            if missing:
-                executed.append(
-                    {
-                        "skill": skill_name,
-                        "status": "awaiting_arguments",
-                        "missing_parameters": missing,
-                    }
-                )
-                continue
-            run_out = self.registry.run(skill_name, bound_kwargs, approved=True)
             executed.append(
-                {
-                    "skill": skill_name,
-                    "status": run_out["status"],
-                    "latency_ms": run_out["latency_ms"],
-                    "result": run_out["result"],
-                }
+                self._execute_step(step, rec, goal=goal, provided_args=merged_args, approved=True)
             )
 
         return AchieveResult(
@@ -825,6 +1035,31 @@ class PawlyApp:
             return out.to_dict()
         raise KeyError(f'Unknown Pawly takeover tool: "{name}". Expected "pawly_run" or "pawly_approve".')
 
+    def openai_tools(self) -> list[dict[str, Any]]:
+        """Return the 2 takeover tools in OpenAI / DeepSeek / Qwen / vLLM `chat.completions` schema."""
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": t["name"],
+                    "description": t["description"],
+                    "parameters": t["inputSchema"],
+                },
+            }
+            for t in self.takeover_tools()
+        ]
+
+    def anthropic_tools(self) -> list[dict[str, Any]]:
+        """Return the 2 takeover tools in Anthropic Messages API `tools` schema."""
+        return [
+            {
+                "name": t["name"],
+                "description": t["description"],
+                "input_schema": t["inputSchema"],
+            }
+            for t in self.takeover_tools()
+        ]
+
     def takeover_callables(self) -> list[Callable[..., dict[str, Any]]]:
         """Return `[pawly_run, pawly_approve]` Python callables for LangGraph / OpenAI Agents / CrewAI."""
 
@@ -834,7 +1069,11 @@ class PawlyApp:
             session_id: str | None = None,
             arguments: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
-            """Delegate a business task or knowledge lookup to Pawly Cloud."""
+            """Execute any registered business skill, policy lookup, or multi-step workflow via Pawly (Agent System 1).
+
+            Returns status 'completed' or 'needs_approval'. When 'needs_approval' is returned,
+            confirm the action & parameters with the user, then call `pawly_approve(approval_id, approved=True)`.
+            """
             return self.call_takeover_tool(
                 "pawly_run",
                 {"task": task, "user_id": user_id, "session_id": session_id, "arguments": arguments},
@@ -845,7 +1084,7 @@ class PawlyApp:
             approved: bool = True,
             arguments: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
-            """Confirm or reject a paused sensitive action from pawly_run."""
+            """Approve or decline a paused sensitive write action returned by `pawly_run`."""
             return self.call_takeover_tool(
                 "pawly_approve",
                 {"approval_id": approval_id, "approved": approved, "arguments": arguments},
@@ -869,11 +1108,60 @@ class PawlyApp:
         )
 
 
+def register(
+    skills_or_path: Any = None,
+    *,
+    skills: Iterable[Any] | None = None,
+    skills_dir: str | Path | None = None,
+    knowledge: Any = None,
+    handlers: Mapping[str, Callable[..., Any]] | None = None,
+    models: Iterable[str] | None = None,
+    mode: str | None = None,
+    workspace: str | Path = ".pawly",
+    api_key: str | None = None,
+    cloud_url: str | None = None,
+    client: CloudAWMClient | None = None,
+    strict: bool = False,
+) -> PawlyApp:
+    """Unified entry point matching `pawly register` CLI: register skills & knowledge once, use everywhere.
+
+    Accepts Python functions (`@pawly.skill`), directories (`"./skills"`), OpenAPI/MCP JSON,
+    `SKILL.md`, Pawprint YAML, and knowledge folders (`knowledge="./policies"`).
+    """
+    merged_skills: list[Any] = []
+    if skills_or_path is not None:
+        if isinstance(skills_or_path, (str, Path)) or callable(skills_or_path):
+            merged_skills.append(skills_or_path)
+        else:
+            merged_skills.extend(skills_or_path)
+    if skills is not None:
+        merged_skills.extend(skills)
+
+    app = PawlyApp(
+        skills=merged_skills or None,
+        skills_dir=skills_dir,
+        knowledge=knowledge,
+        handlers=handlers,
+        models=models,
+        mode=mode,
+        workspace=workspace,
+        api_key=api_key,
+        cloud_url=cloud_url,
+        client=client,
+    )
+    if strict:
+        report = app.registration_report()
+        if not report.passed:
+            raise ValueError(report.summary())
+    return app
+
+
 def connect(
     *,
     skills: Iterable[Any] | None = None,
     skills_dir: str | Path | None = None,
     knowledge: Any = None,
+    handlers: Mapping[str, Callable[..., Any]] | None = None,
     models: Iterable[str] | None = None,
     mode: str | None = None,
     workspace: str | Path = ".pawly",
@@ -881,11 +1169,12 @@ def connect(
     cloud_url: str | None = None,
     client: CloudAWMClient | None = None,
 ) -> PawlyApp:
-    """Connect locally registered skills & knowledge bases to Pawly Cloud."""
-    return PawlyApp(
+    """Alias for `pawly.register(...)` (kept for backward compatibility)."""
+    return register(
         skills=skills,
         skills_dir=skills_dir,
         knowledge=knowledge,
+        handlers=handlers,
         models=models,
         mode=mode,
         workspace=workspace,
@@ -900,6 +1189,7 @@ def runner(
     models: Iterable[str] | None = None,
     skills: Iterable[Any] | None = None,
     knowledge: Any = None,
+    handlers: Mapping[str, Callable[..., Any]] | None = None,
     mode: str | None = None,
     workspace: str | Path = ".pawly",
     api_key: str | None = None,
@@ -907,10 +1197,11 @@ def runner(
     client: CloudAWMClient | None = None,
     **_extra: Any,
 ) -> PawlyApp:
-    """Ergonomic Cloud-backed client alias matching `pawly.connect(...)` (zero local engine)."""
-    return connect(
+    """Alias for `pawly.register(...)` (kept for backward compatibility)."""
+    return register(
         skills=skills,
         knowledge=knowledge,
+        handlers=handlers,
         models=models,
         mode=mode,
         workspace=workspace,
