@@ -38,7 +38,7 @@
 
 ## Quickstart
 
-Zero external dependencies · Pure Python 3.10+ · **Zero YAML required** · **Cloud Brain, Local Hands** (your handler code and credentials never leave your machine).
+Zero external dependencies · Pure Python 3.10+ · **Zero YAML required** · **Cloud AWM · Zero Source Upload** (your agent's handler code and credentials stay in your environment).
 
 ### Recommended Path — Add Agent System 1 to Your Python Agent (3 Steps)
 
@@ -224,12 +224,12 @@ Every production AI agent hits the same four walls. Your LLM is **System 2** (re
 ## How It Works
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/dustin-aploy/pawly/main/docs/assets/pawly_github_architecture.png?v=5" alt="Pawly Agent System 1 Core AWM Architecture and End-to-End Latency Comparison (incl. LLM)" width="100%" />
+  <img src="https://raw.githubusercontent.com/dustin-aploy/pawly/main/docs/assets/pawly_github_architecture.png?v=6" alt="Pawly Cloud Agent System 1 Core AWM Architecture and End-to-End Latency Comparison (incl. LLM)" width="100%" />
 </p>
 
-1. **Register locally (zero source upload)**: Point `pawly` at your `@pawly.skill` functions, OpenAPI/MCP/Pawprint specs, `SKILL.md` files, and local knowledge folders (`pawly.knowledge("./policies")`). Only lightweight schemas are synced.
-2. **Connect in one command**: Run `pawly login` (or set `PAWLY_API_KEY`) to connect your thin SDK / MCP server to **Pawly Cloud**.
-3. **Execute in ~20 ms with local control**: Pawly's core **AWM** orchestrates `~20 ms` planning, fast multi-step paths, BYOM model routing, and adaptive user habits — while your local process executes handlers, pauses sensitive writes for explicit approval, and writes local `.pawly/receipts.jsonl` audit logs.
+1. **Connect to Pawly Cloud (`pawly login`)**: Run `pawly login` (or set `PAWLY_API_KEY`) to connect the thin SDK / MCP bridge to **Pawly Cloud**, where Pawly's core **AWM** runs.
+2. **Sync schemas only (zero source upload)**: Register your `@pawly.skill` functions, OpenAPI/MCP/Pawprint specs, `SKILL.md` files, and policy folders (`pawly.knowledge("./policies")`) via `pawly.register(...)`. Only lightweight schemas sync to **Pawly Cloud** — your agent's source code and credentials stay in your environment.
+3. **Cloud AWM (`~20 ms`) plans &amp; routes; your agent executes**: At runtime, **Pawly Cloud's core AWM** plans in `~20 ms`, routes across BYOM models, applies user habits, and enforces approval gates — while your agent executes its registered handlers, pauses sensitive writes for explicit approval, and logs `.pawly/receipts.jsonl` audit receipts.
 
 ---
 
