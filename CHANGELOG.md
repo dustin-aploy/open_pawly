@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to `pawly` are documented in this file.
+
+## [0.8.0] - 2026-12-19
+
+### Highlights
+- **Unified Leaderboard Engine SDK**: Single canonical thin client (`pawly.register`, `app.tools()`, `app.run()`, `app.session()`, `app.approve()`, `app.remember()`) backed by Pawly Cloud's unified 3-Plane Engine (Plane 1 Cache-Locked BYOM Router, Plane 2 Static Tool Contracts, Plane 3 Hygiene/Guards/0-LLM Instant Read Chaining & Hybrid RRF Knowledge Base).
+- **Direct Full-Tool Exposure**: Every registered tool is exposed directly to the host LLM with Plane-2 Static Tool Contracts and Plane-3 Guards (replacing legacy 2-tool hiding).
+- **Human & AI-Coding Ergonomics**:
+  - Added PEP 561 `py.typed` marker and `llms.txt` AI-coding reference.
+  - Added `pawly --version` / `-V`, `pawly list`, and `pawly mcp --print-config`.
+  - Flexible `pawly.register(skills=...)` accepting a single function, path, list, or existing LangChain/LangGraph/CrewAI tool objects.
+  - Full Python 3.10+ type annotation support (`T | None`, `Optional[T]`, `list[T]`, `dict[K, V]`), `async def` skill execution, positional & keyword calls on `app.tools()`, and LangGraph-style `provider:model` specs.
+  - Persistent knowledge manifests (`.pawly/knowledge.json`) so `pawly register --knowledge ./policies` is automatically available to `pawly mcp`, `pawly doctor`, `pawly list`, and `pawly run`.
+  - Smart `app.approve()` continuation: executes approved writes locally without extra internal LLM calls when paused from `app.tools()`, and resumes BYOM turns when paused from `app.run()`.
+- **Standard PyPI Packaging**: Migrated from custom build backend to standard PEP 517 `setuptools.build_meta`, dedicated pure-Markdown `PYPI_README.md`, complete PyPI classifiers, keywords, and project URLs.

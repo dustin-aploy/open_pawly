@@ -1,0 +1,130 @@
+# Pawly v0.8.0 — AI Coding Reference (`llms.txt`)
+
+> Official Python SDK, CLI, and MCP server for Pawly (Agent System 1 powered by Core AWM).
+> Zero external dependencies · Python 3.10+ · Cloud Brain, Local Hands (handler code and credentials never leave the user's machine).
+
+## Install & Auth
+
+```bash
+pip install -U pawly
+pawly login                           # 1-click browser login (or: pawly login --api-key <key>)
+pawly --version                       # pawly 0.8.0
+pawly status                          # check auth, workspace, registered skills
+```
+
+Environment variables:
+- `PAWLY_API_KEY`: Pawly Cloud API key (optional if `pawly login` saved `~/.pawly/credentials.json`).
+- `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` / `DEEPSEEK_API_KEY` / `DASHSCOPE_API_KEY`: BYOM LLM provider keys (stay local, never sent to Pawly Cloud).
+
+## Core API (`import pawly`)
+
+### 1. Define Skills (`@pawly.skill`)
+
+Supports sync and `async def` functions, standard Python 3.10+ type annotations (`str`, `int`, `float`, `bool`, `list[T]`, `dict[K, V]`, `T | None`), and existing LangChain/LangGraph/CrewAI tool objects.
+
+```python
+import pawly
+
+@pawly.skill(description="Look up a customer profile and order_ids by email address.")
+def find_user_by_email(email: str) -> dict:
+    return {"user_id": "usr_alice", "order_ids": ["#W1001"]}
+
+@pawly.skill(
+    description="Issue a refund for a delivered order.",
+    write=True,
+    require_approval=True,
+    approval_reason="Confirm exact order_id and refund amount with the user.",
+)
+def issue_refund(order_id: str, amount: float) -> dict:
+    return {"status": "refunded", "order_id": order_id, "amount": amount}
+```
+
+### 2. Register Skills, Knowledge & Models (`pawly.register`)
+
+Accepts a single function, a list of functions/paths, a folder path (`.py`, OpenAPI 3.1 JSON, MCP JSON, `SKILL.md`, `.pawprint.yaml`), or LangChain/LangGraph/CrewAI tool objects. Zero YAML required.
+
+```python
+app = pawly.register(
+    skills=[find_user_by_email, issue_refund],   # or skills="./skills" or skills=existing_tools
+    knowledge="./policies",                       # folder, file, dict[doc_id, text], or pawly.knowledge(...)
+    models=["openai/gpt-6-luna", "anthropic/claude-sonnet-4.5", "openai/gpt-6.1-sol"],
+    strict=True,                                  # optional: raise ValueError if any Skill Contract error exists
+)
+```
+
+### 3. Integration Pattern A — Drop Into LangGraph / OpenAI Agents / CrewAI (`app.tools()`)
+
+Every registered tool is exposed directly to the host LLM wrapped with Plane-2 Static Tool Contracts (0-byte prompt delta) and Plane-3 Guards (pre-call hygiene, duplicate-write / payment guards, 0-LLM instant read chaining, write approval gate).
+
+```python
+tools = app.tools(user_id="usr_alice")
+# Pass `tools` directly to create_react_agent(model=..., tools=tools, prompt=...)
+
+# When a sensitive write returns {"status": "needs_approval", "approval": {"id": "apr_..."}},
+# confirm with the user and execute locally (does NOT call an extra internal LLM):
+out = app.approve(approval_id, approved=True)
+```
+
+### 4. Integration Pattern B — Managed End-to-End Run (`app.run()`)
+
+```python
+out = app.run("Refund alice@example.com's latest delivered order", user_id="usr_alice")
+if out.needs_approval and out.approval:
+    out = app.approve(out.approval.id, approved=True)
+print(out.status, out.reply)
+```
+
+### 5. Integration Pattern C — Custom OpenAI / Anthropic / vLLM Loop (`app.session()`)
+
+```python
+sess = app.session(user_id="usr_alice", system_prompt="You are a support assistant.")
+sess.add_user_message("Refund order #W1001")
+for _ in range(15):
+    req = sess.prepare()                   # Plane 1 router -> req.model, req.messages, req.tools
+    resp = call_your_llm(req)              # OpenAI SDK object, Anthropic response, or dict
+    verdict = sess.review(resp)            # Plane 3 hygiene, guards & write approval gate
+    if verdict.should_retry:
+        continue
+    if verdict.tool_calls:
+        sess.run_tools(verdict.tool_calls) # Local execution + automatic 0-LLM read chaining
+    if verdict.needs_approval and verdict.approval:
+        sess.approve(verdict.approval.id, approved=True)
+        continue
+    if verdict.is_final:
+        break
+```
+
+### 6. Integration Pattern D — Cursor / Claude Code / Codex MCP (`pawly mcp`)
+
+```bash
+pawly register ./skills --knowledge ./policies
+pawly mcp --print-config    # prints ready-to-paste MCP server JSON
+```
+
+```json
+{
+  "mcpServers": {
+    "pawly": { "command": "pawly", "args": ["mcp"] }
+  }
+}
+```
+
+## CLI Quick Reference
+
+| Command | Purpose |
+| --- | --- |
+| `pawly login` / `pawly logout` | Sign in or clear `~/.pawly/credentials.json` |
+| `pawly status` / `pawly whoami` | Inspect auth, cloud URL, workspace, skill count |
+| `pawly register <paths...> [--knowledge <dir>] [--strict]` | Validate & persist local skills + KB to `.pawly/` |
+| `pawly list [--json]` | List registered skills, approval gates, and KB docs |
+| `pawly doctor [--config pawly.yaml]` | Audit skills against the 6-rule Skill Contract |
+| `pawly run "<task>" [--user-id u1]` | Run a task end-to-end via BYOM + Pawly Cloud |
+| `pawly mcp [--print-config]` | Run MCP stdio server (or print client JSON config) |
+| `pawly models [--json]` | List 30+ pre-calibrated BYOM model profiles |
+| `pawly memory list\|set\|delete\|clear --user-id u1` | Manage persistent per-user preferences |
+
+## Rules to Avoid Hallucinating Deprecated APIs
+
+- Always use `pawly.register(...)`, `app.tools()`, `app.run(...)`, `app.session(...)`, `app.approve(...)`, `app.remember(...)`.
+- Do NOT use removed pre-0.8 APIs: `pawly.runner`, `pawly.achieve`, `app.takeover_callables()`, `pawly achieve`, `pawly route`, `pawly calibrate`, or `pawly_run`.
+- Sensitive write tools (payments, refunds, cancellations, deletions, orders, transfers) MUST set `write=True, require_approval=True` and a clear 1-sentence `description`.

@@ -1,23 +1,41 @@
 [build-system]
-requires = []
-build-backend = "build_backend"
-backend-path = ["."]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "pawly"
-version = "0.7.1"
-description = "Pawly — Agent System 1 powered by core AWM (official Python SDK, CLI & MCP client, zero dependencies)."
-readme = "README.md"
-license = { file = "LICENSE" }
+version = "0.8.0"
+description = "Pawly — Agent System 1 Python SDK, CLI & MCP server (zero dependencies)."
+readme = "PYPI_README.md"
+license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
 authors = [{ name = "Aploy (Neuma AI)" }]
+keywords = [
+  "ai-agents",
+  "llm",
+  "mcp",
+  "langgraph",
+  "openai",
+  "anthropic",
+  "tool-calling",
+  "action-world-model",
+  "pawly",
+]
 dependencies = []
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
   "License :: OSI Approved :: Apache Software License",
+  "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Typing :: Typed",
 ]
 
 [project.scripts]
@@ -28,5 +46,15 @@ dev = ["pytest>=8"]
 
 [project.urls]
 Homepage = "https://developer.aploy.ai/pawly"
+Documentation = "https://developer.aploy.ai/docs"
 Repository = "https://github.com/dustin-aploy/pawly"
 Issues = "https://github.com/dustin-aploy/pawly/issues"
+Changelog = "https://github.com/dustin-aploy/pawly/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+packages = ["pawly"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+pawly = ["py.typed"]

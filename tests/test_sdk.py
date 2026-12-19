@@ -1,10 +1,10 @@
-"""Unit tests for the pure thin Pawly SDK, CLI, Knowledge Registration, and MCP Bridge."""
+"""Standalone unit & ergonomics test suite for `pawly` v0.8.0 (zero monorepo dependencies)."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
@@ -13,358 +13,332 @@ from pawly.cli import main as cli_main
 from pawly.server import handle_mcp_request
 
 
-class _FakeCloudClient:
-    """Offline mock standing in for Pawly Cloud HTTP responses."""
+class _MockCloudClient:
+    """Minimal self-contained Pawly Cloud session double for standalone OSS & CI tests."""
 
-    def __init__(self, steps: list[dict[str, Any]] | None = None) -> None:
-        self.calls: list[dict[str, Any]] = []
-        self.memory_calls: list[dict[str, Any]] = []
-        self._steps = steps or [
-            {
-                "step": 1,
-                "skill": "search_products",
-                "domain": "Commerce",
-                "operation": "read",
-                "requires_handoff": False,
-                "confidence": 0.96,
-            },
-            {
-                "step": 2,
-                "skill": "place_order",
-                "domain": "Commerce",
-                "operation": "write",
-                "requires_handoff": True,
-                "handoff_reason": "Confirm SKU and total before placing order.",
-                "confidence": 0.94,
-            },
-        ]
+    def __init__(self) -> None:
+        self._sessions: dict[str, dict[str, Any]] = {}
+        self._approvals: dict[str, dict[str, Any]] = {}
 
-    def route(self, query: str, skills: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
-        self.calls.append({"query": query, "skill_count": len(skills), **kwargs})
-        return {
-            "query": query,
-            "status": "ready",
-            "engine": "pawly-cloud-awm",
-            "auth_mode": "starter",
-            "quota_used": 1,
-            "quota_limit": 50,
-            "quota_remaining": 49,
-            "confidence": 0.95,
-            "latency_ms": 18,
-            "assistant_reply": "Planned product lookup followed by order checkout.",
-            "steps": self._steps,
-        }
-
-    def manage_memory(self, **kwargs: Any) -> dict[str, Any]:
-        self.memory_calls.append(kwargs)
-        return {"ok": True, "memories": [{"key": kwargs.get("key", "currency"), "value": kwargs.get("value", "USD"), "category": "preference"}]}
-
-
-@pawly.skill(domain="Commerce", description="Search local catalog products by query and max price.")
-def search_products(query: str, max_price: float = 350.0) -> dict[str, Any]:
-    return {"query": query, "max_price": max_price, "items": [{"sku": "WH-1000XM5", "price": 298.0}]}
-
-
-@pawly.skill(
-    domain="Commerce",
-    description="Place an order for one SKU (pauses for user approval).",
-    write=True,
-    require_approval=True,
-    approval_reason="Confirm SKU and quantity before placing the order.",
-)
-def place_order(sku: str, quantity: int = 1) -> dict[str, Any]:
-    return {"status": "order_submitted", "sku": sku, "quantity": quantity}
-
-
-def test_register_skills_and_knowledge_manifest(tmp_path: Path) -> None:
-    docs = tmp_path / "policies"
-    docs.mkdir()
-    (docs / "refund_policy.md").write_text("# Refund Policy\n30-day full refund.\n", encoding="utf-8")
-    (docs / "shipping.txt").write_text("Free shipping over $50.\n", encoding="utf-8")
-
-    kb = pawly.knowledge(docs, name="store_policies")
-    assert kb.doc_count == 2
-
-    app = pawly.connect(
-        skills=[search_products, place_order],
-        knowledge=kb,
-        workspace=tmp_path / ".pawly",
-    )
-    report = app.registration_report()
-    assert report.passed is True
-    assert report.skill_count == 2
-    assert report.knowledge_count == 2
-    assert "place_order" in report.approval_protected
-
-
-def test_knowledge_connector_and_inline_docs(tmp_path: Path) -> None:
-    rag = pawly.knowledge(
-        {"type": "rag", "endpoint": "https://rag.example.internal/search", "description": "Internal enterprise RAG"},
-        name="enterprise_rag",
-    )
-    inline = pawly.knowledge([{"id": "sla", "title": "SLA Guide", "content": "Response within 1 hour."}], name="sla")
-    app = pawly.connect(workspace=tmp_path / ".pawly")
-    app.register_knowledge(rag)
-    app.register_knowledge(inline)
-
-    names = {r.name for r in app.registry.list_skills()}
-    assert "kb_enterprise_rag" in names
-    assert "kb_sla" in names
-
-
-def test_cloud_achieve_pauses_write_and_resumes(tmp_path: Path) -> None:
-    fake = _FakeCloudClient()
-    app = pawly.connect(
-        skills=[search_products, place_order],
-        workspace=tmp_path / ".pawly",
-        client=fake,  # type: ignore[arg-type]
-    )
-
-    res = app.achieve("Find wireless headphones under 350 USD and order one", user_id="usr_alice")
-    assert res.status == "handoff_required"
-    assert len(res.executed_steps) == 1
-    assert res.executed_steps[0]["skill"] == "search_products"
-    assert res.executed_steps[0]["status"] == "completed"
-    assert res.pending_handoff is not None
-    assert res.pending_handoff["skill"] == "place_order"
-    assert fake.calls[0]["user_id"] == "usr_alice"
-
-    final = app.resume(res.run_id, approved=True, arguments={"sku": "WH-1000XM5", "quantity": 1})
-    assert final.status == "completed"
-    assert final.executed_steps[-1]["skill"] == "place_order"
-    assert final.executed_steps[-1]["result"]["sku"] == "WH-1000XM5"
-
-
-def test_thin_runner_alias_and_mcp_bridge(tmp_path: Path) -> None:
-    fake = _FakeCloudClient()
-    r = pawly.runner(
-        models=["openai/gpt-6-luna", "openai/gpt-6.1-sol"],
-        mode="router",
-        workspace=tmp_path / ".pawly",
-        client=fake,  # type: ignore[arg-type]
-    )
-    report = r.register(skills=[search_products, place_order], strict=True)
-    assert report.passed is True
-
-    # Verify MCP tools/list exposes ONLY the 2 takeover tools
-    list_resp = handle_mcp_request(r, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-    assert list_resp is not None
-    tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    assert tool_names == ["pawly_run", "pawly_approve"]
-
-    # Verify MCP pawly_run -> needs_approval -> pawly_approve -> completed
-    call_resp = handle_mcp_request(
-        r,
-        {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {"name": "pawly_run", "arguments": {"task": "Order headphones"}},
-        },
-    )
-    assert call_resp is not None
-    out1 = json.loads(call_resp["result"]["content"][0]["text"])
-    assert out1["status"] == "needs_approval"
-    approval_id = out1["approval"]["id"]
-
-    approve_resp = handle_mcp_request(
-        r,
-        {
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "pawly_approve",
-                "arguments": {"approval_id": approval_id, "approved": True, "arguments": {"sku": "WH-1000XM5"}},
-            },
-        },
-    )
-    assert approve_resp is not None
-    out2 = json.loads(approve_resp["result"]["content"][0]["text"])
-    assert out2["status"] == "completed"
-
-
-def test_wrap_agent_tools_enforces_approval(tmp_path: Path) -> None:
-    app = pawly.connect(workspace=tmp_path / ".pawly")
-    toolbox = pawly.wrap_agent_tools([search_products, place_order], app=app)
-    guarded = toolbox.as_callables()
-
-    assert guarded["search_products"](query="headphones")["items"][0]["sku"] == "WH-1000XM5"
-    with pytest.raises(pawly.PawlyApprovalRequiredError):
-        guarded["place_order"](sku="WH-1000XM5")
-    res = guarded["place_order"](sku="WH-1000XM5", pawly_approved=True)
-    assert res["status"] == "order_submitted"
-
-
-def test_cli_init_register_doctor_list(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    rc_init = cli_main(["init", str(tmp_path), "--spec", "all", "--json"])
-    assert rc_init == 0
-    init_data = json.loads(capsys.readouterr().out)
-    assert init_data["registered_skills"] >= 6
-    assert init_data["registered_knowledge_docs"] == 1
-    assert (tmp_path / "pawly.yaml").exists()
-
-    rc_reg = cli_main(["register", "--config", str(tmp_path / "pawly.yaml"), "--json"])
-    assert rc_reg == 0
-    reg_data = json.loads(capsys.readouterr().out)
-    assert reg_data["status"] == "registered"
-
-    rc_doc = cli_main(["doctor", "--workspace", str(tmp_path / ".pawly"), "--json"])
-    assert rc_doc == 0
-    doc_data = json.loads(capsys.readouterr().out)
-    assert doc_data["ok"] is True
-
-
-def test_zero_core_engine_modules_in_public_sdk() -> None:
-    """Guardrail ensuring no core engine/routing/bandit/calibrator internals exist in public pawly."""
-    for forbidden in ("Engine", "MODEL_CATALOG", "ModelTelemetry", "CalibrationReport", "classify_task_complexity"):
-        assert not hasattr(pawly, forbidden), f"Unexpected core symbol exported: {forbidden}"
-
-
-def test_unified_pawly_register_and_cross_format_execution(tmp_path: Path) -> None:
-    """Verify pawly.register() + uniform execution for Python, knowledge_doc, bound MCP spec, OpenAPI HTTP & openai_tools."""
-    import threading
-    from http.server import BaseHTTPRequestHandler, HTTPServer
-
-    # 1. Local mock HTTP server for OpenAPI HTTP execution test
-    class _Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            body = json.dumps({"order_id": "ORD-42", "status": "shipped"}).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, format: str, *args: Any) -> None:
-            return
-
-    server = HTTPServer(("127.0.0.1", 0), _Handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
-    try:
-        docs_dir = tmp_path / "policies"
-        docs_dir.mkdir()
-        (docs_dir / "refund_policy.md").write_text(
-            "# Refund Policy\n\nDelivered items can be refunded within 30 days with full receipt.\n",
-            encoding="utf-8",
-        )
-
-        openapi_file = tmp_path / "orders_openapi.json"
-        openapi_file.write_text(
-            json.dumps(
+    def create_session(
+        self,
+        *,
+        tools: list[dict[str, Any]],
+        knowledge_docs: list[dict[str, Any]] | None = None,
+        models: list[str] | None = None,
+        router_profile: str = "sota_sol61",
+        user_id: str = "",
+        session_id: str | None = None,
+        pawprint_boundaries: dict[str, list[str]] | None = None,
+        api_url: str | None = None,
+    ) -> dict[str, Any]:
+        del router_profile, user_id, pawprint_boundaries, api_url
+        sid = session_id or f"sess_{len(self._sessions) + 1}"
+        contract_tools: list[dict[str, Any]] = []
+        approval_tools: set[str] = set()
+        for t in tools:
+            name = str(t["name"])
+            if t.get("requires_approval"):
+                approval_tools.add(name)
+            contract_tools.append(
                 {
-                    "openapi": "3.1.0",
-                    "info": {"title": "Orders API", "version": "1.0.0"},
-                    "servers": [{"url": f"http://127.0.0.1:{port}"}],
-                    "paths": {
-                        "/orders/{order_id}": {
-                            "get": {
-                                "operationId": "get_order_http",
-                                "summary": "Fetch order status over HTTP by order_id.",
-                                "parameters": [
-                                    {"name": "order_id", "in": "path", "required": True, "schema": {"type": "string"}}
-                                ],
-                            }
-                        }
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "description": f"{t['description']}\n[Pawly Tool Contract] Verified schema.",
+                        "parameters": t.get("parameters") or {"type": "object", "properties": {}, "required": []},
                     },
                 }
-            ),
-            encoding="utf-8",
-        )
-
-        mcp_file = tmp_path / "custom_mcp.json"
-        mcp_file.write_text(
-            json.dumps(
+            )
+        kb_docs = list(knowledge_docs or [])
+        if kb_docs:
+            contract_tools.append(
                 {
-                    "tools": [
-                        {
-                            "name": "lookup_loyalty_tier",
-                            "description": "Look up customer loyalty tier by email address.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {"email": {"type": "string"}},
-                                "required": ["email"],
-                            },
-                        }
-                    ]
+                    "type": "function",
+                    "function": {
+                        "name": "kb_search",
+                        "description": "Search mounted knowledge base documents.\n[Pawly Tool Contract]",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"query": {"type": "string", "description": "Search query"}},
+                            "required": ["query"],
+                        },
+                    },
                 }
-            ),
-            encoding="utf-8",
-        )
+            )
+        self._sessions[sid] = {
+            "tools": contract_tools,
+            "approval_tools": approval_tools,
+            "kb_docs": kb_docs,
+            "models": list(models or ["openai/gpt-6-luna"]),
+        }
+        return {
+            "session_id": sid,
+            "contract_tools": contract_tools,
+            "instant_chains": [],
+            "nested_write_detected": False,
+            "has_kb": bool(kb_docs),
+            "kb_backend": "mock" if kb_docs else "none",
+        }
 
-        fake = _FakeCloudClient(
-            steps=[
-                {"step": 1, "skill": "search_products", "operation": "read", "requires_handoff": False},
-                {"step": 2, "skill": "kb_refund_policy", "operation": "knowledge", "requires_handoff": False},
-                {"step": 3, "skill": "get_order_http", "operation": "read", "requires_handoff": False},
-                {"step": 4, "skill": "lookup_loyalty_tier", "operation": "read", "requires_handoff": False},
-            ]
-        )
+    def prepare_turn(
+        self,
+        session_id: str,
+        *,
+        messages: list[dict[str, Any]],
+        is_retry: bool = False,
+        api_url: str | None = None,
+    ) -> dict[str, Any]:
+        del is_retry, api_url
+        sess = self._sessions[session_id]
+        return {
+            "model": sess["models"][0],
+            "effort": "medium",
+            "messages": messages,
+            "tools": sess["tools"],
+            "timeout_s": 120,
+            "tier_id": "basic",
+            "escalated": False,
+        }
 
-        # Unified `pawly.register(...)` accepts Python functions + OpenAPI + MCP + string knowledge path
-        app = pawly.register(
-            skills=[search_products, openapi_file, mcp_file],
-            knowledge=docs_dir,
-            handlers={"lookup_loyalty_tier": lambda email="alice@example.com": {"tier": "gold", "email": email}},
-            workspace=tmp_path / ".pawly",
-            client=fake,  # type: ignore[arg-type]
-        )
+    def review_turn(
+        self,
+        session_id: str,
+        *,
+        content: str = "",
+        tool_calls: list[dict[str, Any]] | None = None,
+        usage: dict[str, Any] | None = None,
+        enforce_approval: bool = True,
+        api_url: str | None = None,
+    ) -> dict[str, Any]:
+        del usage, api_url
+        sess = self._sessions[session_id]
+        calls = list(tool_calls or [])
+        if not calls:
+            return {"verdict": "final", "reply": content}
+        safe: list[dict[str, Any]] = []
+        for tc in calls:
+            if enforce_approval and tc["name"] in sess["approval_tools"]:
+                aid = f"apr_{len(self._approvals) + 1}"
+                self._approvals[aid] = {"id": aid, "call": tc}
+                return {
+                    "verdict": "needs_approval",
+                    "tool_calls": safe,
+                    "pending_approval": {
+                        "id": aid,
+                        "tool": tc["name"],
+                        "arguments": tc.get("arguments") or {},
+                        "reason": f"Confirm {tc['name']} before execution.",
+                    },
+                }
+            safe.append(tc)
+        return {"verdict": "execute", "tool_calls": safe}
 
-        # OpenAI & Anthropic function-calling schemas ready for raw LLM loops
-        oai_tools = app.openai_tools()
-        assert [t["function"]["name"] for t in oai_tools] == ["pawly_run", "pawly_approve"]
-        ant_tools = app.anthropic_tools()
-        assert [t["name"] for t in ant_tools] == ["pawly_run", "pawly_approve"]
+    def observe_tools(
+        self,
+        session_id: str,
+        *,
+        tool_messages: list[dict[str, Any]],
+        api_url: str | None = None,
+    ) -> dict[str, Any]:
+        del session_id, api_url
+        return {
+            "projected_outputs": [
+                {"tool_call_id": m["tool_call_id"], "content": m["content"]} for m in tool_messages
+            ],
+            "prefetch_calls": [],
+            "stats": {"observed": len(tool_messages)},
+        }
 
-        # Uniform execution via `app.run(...)` across all 4 formats!
-        out = app.run(
-            "Check refund policy, order ORD-42, and loyalty tier",
-            arguments={"order_id": "ORD-42", "email": "alice@example.com"},
-        )
-        assert out.status == "completed"
-        assert len(out.executed_steps) == 4
-        assert out.executed_steps[0]["status"] == "completed"  # python_skill
-        assert out.executed_steps[1]["status"] == "completed"  # knowledge_doc local retrieval
-        assert "30 days" in out.executed_steps[1]["result"]["excerpts"][0]
-        assert out.executed_steps[2]["status"] == "completed"  # openapi_http real HTTP GET
-        assert out.executed_steps[2]["result"]["order_id"] == "ORD-42"
-        assert out.executed_steps[3]["status"] == "completed"  # bound mcp_tool handler
-        assert out.executed_steps[3]["result"]["tier"] == "gold"
-    finally:
-        server.shutdown()
+    def approve_action(
+        self,
+        session_id: str,
+        *,
+        approval_id: str,
+        approved: bool = True,
+        arguments: dict[str, Any] | None = None,
+        api_url: str | None = None,
+    ) -> dict[str, Any]:
+        del session_id, api_url
+        rec = self._approvals.pop(approval_id)
+        tc = dict(rec["call"])
+        if arguments:
+            tc["arguments"] = dict(arguments)
+        return {
+            "tool": tc["name"],
+            "call_id": tc["id"],
+            "tool_calls": [tc] if approved else [],
+        }
+
+    def search_kb(self, session_id: str, *, query: str, api_url: str | None = None) -> dict[str, Any]:
+        del api_url
+        docs = self._sessions[session_id]["kb_docs"]
+        hits = [d["content"] for d in docs if any(w in d["content"].lower() for w in query.lower().split())]
+        return {"content": "\n---\n".join(hits) or "No matching policy found."}
+
+    def grep_kb(self, session_id: str, *, pattern: str, api_url: str | None = None) -> dict[str, Any]:
+        return self.search_kb(session_id, query=pattern)
 
 
-def test_zero_yaml_cli_register(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Verify `pawly register ./skills --knowledge ./policies` works with zero YAML."""
-    skills_dir = tmp_path / "skills"
-    skills_dir.mkdir()
-    (skills_dir / "shop.py").write_text(
+def test_public_surface_typing_and_ergonomic_registration(tmp_path: Path) -> None:
+    # 1. Clean public __all__ and PEP 561 py.typed marker
+    assert "register" in pawly.__all__
+    assert "skill" in pawly.__all__
+    assert "HeuristicPolicy" not in pawly.__all__
+    assert "Policy" not in pawly.__all__
+    assert (Path(pawly.__file__).resolve().parent / "py.typed").is_file()
+
+    # 2. Modern Python 3.10+ type annotations (list[int], dict[str, Any], Optional[float], str | None)
+    @pawly.skill(description="Filter catalog items by tags, numeric limits, and metadata filters.")
+    def filter_catalog(
+        tags: list[int],
+        filters: dict[str, Any],
+        max_price: Optional[float] = None,
+        coupon: str | None = None,
+        in_stock: bool = True,
+    ) -> dict[str, Any]:
+        return {"tags": tags, "filters": filters, "max_price": max_price, "coupon": coupon, "in_stock": in_stock}
+
+    # 3. Async skill support
+    @pawly.skill(description="Fetch live inventory count asynchronously by SKU.")
+    async def fetch_inventory(sku: str) -> dict[str, Any]:
+        return {"sku": sku, "available": 7}
+
+    # 4. Duck-typed third-party tool object (LangChain / LangGraph / CrewAI style)
+    class _FakeFrameworkTool:
+        name = "check_shipping_eta"
+        description = "Estimate delivery days for a destination ZIP code."
+
+        def func(self, zip_code: str) -> dict[str, Any]:
+            return {"zip_code": zip_code, "eta_days": 3}
+
+    # Single-function `skills=fn` must NOT crash
+    single_app = pawly.register(skills=filter_catalog, workspace=tmp_path / "ws_single")
+    rec = single_app.registry.get("filter_catalog")
+    assert rec is not None
+    ptype_by_name = {p.name: p.type for p in rec.parameters}
+    assert ptype_by_name == {
+        "tags": "array",
+        "filters": "object",
+        "max_price": "number",
+        "coupon": "string",
+        "in_stock": "boolean",
+    }
+
+    # Single path string `skills="./file.py"` must NOT iterate characters
+    skill_file = tmp_path / "extra_skills.py"
+    skill_file.write_text(
         'import pawly\n\n'
-        '@pawly.skill(description="Search catalog products by query string.")\n'
-        'def search_catalog(query: str) -> dict:\n'
-        '    return {"query": query}\n',
+        '@pawly.skill(description="Look up shipment tracking status by tracking_id.")\n'
+        'def track_shipment(tracking_id: str, ids: list[int]) -> dict:\n'
+        '    return {"tracking_id": tracking_id, "ids": ids, "status": "in_transit"}\n',
         encoding="utf-8",
     )
-    docs_dir = tmp_path / "policies"
-    docs_dir.mkdir()
-    (docs_dir / "returns.md").write_text("# Returns\n30-day return window.\n", encoding="utf-8")
+    path_app = pawly.register(skills=str(skill_file), workspace=tmp_path / "ws_path")
+    track_rec = path_app.registry.get("track_shipment")
+    assert track_rec is not None
+    assert {p.name: p.type for p in track_rec.parameters} == {"tracking_id": "string", "ids": "array"}
 
-    rc = cli_main(
-        [
-            "register",
-            str(skills_dir),
-            "--knowledge",
-            str(docs_dir),
-            "--workspace",
-            str(tmp_path / ".pawly"),
-            "--json",
-        ]
+    # Async + third-party framework tool execution via app.tools() with positional & keyword args
+    cloud = _MockCloudClient()
+    app = pawly.register(
+        skills=[fetch_inventory, _FakeFrameworkTool()],
+        workspace=tmp_path / "ws_multi",
+        client=cloud,
     )
-    assert rc == 0
-    data = json.loads(capsys.readouterr().out)
-    assert data["status"] == "registered"
-    assert data["skill_count"] == 1
-    assert data["knowledge_doc_count"] == 1
+    wrapped = {fn.__name__: fn for fn in app.tools(user_id="usr_1")}
+    assert json.loads(wrapped["fetch_inventory"]("WH-1000XM5")) == {"sku": "WH-1000XM5", "available": 7}
+    assert json.loads(wrapped["check_shipping_eta"](zip_code="94107")) == {"zip_code": "94107", "eta_days": 3}
+
+
+def test_app_tools_run_session_and_mcp_standalone(tmp_path: Path) -> None:
+    @pawly.skill(description="Look up customer order details by order_id.")
+    def get_order_details(order_id: str) -> dict[str, Any]:
+        return {"order_id": order_id, "status": "delivered", "total": 110.0}
+
+    @pawly.skill(
+        description="Issue a refund for a delivered order.",
+        write=True,
+        require_approval=True,
+        approval_reason="Confirm order_id and refund amount.",
+    )
+    def issue_refund(order_id: str, amount: float) -> dict[str, Any]:
+        return {"status": "refunded", "order_id": order_id, "amount": amount}
+
+    cloud = _MockCloudClient()
+
+    def mock_llm(req: pawly.PreparedRequest) -> dict[str, Any]:
+        tool_msgs = [m for m in req.messages if m.get("role") == "tool"]
+        if not tool_msgs:
+            return {
+                "content": "",
+                "tool_calls": [{"id": "c1", "name": "get_order_details", "arguments": {"order_id": "#W1001"}}],
+            }
+        if not any(m.get("name") == "issue_refund" for m in tool_msgs):
+            return {
+                "content": "",
+                "tool_calls": [
+                    {"id": "c2", "name": "issue_refund", "arguments": {"order_id": "#W1001", "amount": 110.0}}
+                ],
+            }
+        return {"content": "Refund issued for #W1001.", "tool_calls": []}
+
+    app = pawly.register(
+        skills=[get_order_details, issue_refund],
+        knowledge={"refund_policy.md": "Full refund within 30 days of delivery."},
+        models=["openai:gpt-6-luna", "anthropic:claude-sonnet-4.5"],
+        llm=mock_llm,
+        workspace=tmp_path / ".pawly",
+        client=cloud,
+        strict=True,
+    )
+    assert [m.id for m in app.models] == ["openai/gpt-6-luna", "anthropic/claude-sonnet-4.5"]
+
+    # app.run() + app.approve()
+    out1 = app.run("Refund order #W1001", user_id="u1")
+    assert out1.needs_approval and out1.approval is not None
+    out2 = app.approve(out1.approval.id, approved=True)
+    assert out2.status == "completed" and "#W1001" in out2.reply
+
+    # app.tools() + app.approve() (executes approved tool locally without calling mock_llm)
+    wrapped = {fn.__name__: fn for fn in app.tools(user_id="u1", session_id="s_tools")}
+    paused = wrapped["issue_refund"]("#W1001", 110.0)
+    assert paused["status"] == "needs_approval"
+    done = app.approve(paused["approval"]["id"], approved=True)
+    assert done.status == "completed" and "refunded" in done.reply
+
+    # MCP JSON-RPC 2.0
+    list_resp = handle_mcp_request(app, {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+    assert list_resp is not None
+    mcp_names = [t["name"] for t in list_resp["result"]["tools"]]
+    assert {"get_order_details", "issue_refund", "kb_search", "pawly_approve"} <= set(mcp_names)
+
+
+def test_model_env_autodetect_and_missing_key_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for k in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "DASHSCOPE_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
+    app_anth = pawly.register(workspace=tmp_path / "ws_anth")
+    assert app_anth.models[0].provider == "anthropic"
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    runner = pawly.models.make_universal_runner({"openai/gpt-6-luna": pawly.model("openai/gpt-6-luna")})
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
+        runner(pawly.PreparedRequest(model="openai/gpt-6-luna", effort="medium", messages=[], tools=[]))
+
+
+def test_cli_version_mcp_print_config_and_persisted_kb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PAWLY_HOME", str(tmp_path / ".pawly_home"))
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli_main(["--version"])
+    assert exc_info.value.code == 0
+    assert pawly.__version__ in capsys.readouterr().out
+
+    assert cli_main(["mcp", "--print-config"]) == 0
+    cfg_out = json.loads(capsys.readouterr().out)
+    assert cfg_out["mcpServers"]["pawly"]["command"] == "pawly"
+    assert cfg_out["mcpServers"]["pawly"]["args"] == ["mcp"]

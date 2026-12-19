@@ -1,10 +1,10 @@
-# Pawly SDK & CLI Examples
+# [OSS Examples] Pawly SDK & CLI Examples
 
-All examples follow **Cloud Brain, Local Hands** — your handler source code and secrets stay 100% local while Pawly Cloud orchestrates routing, safety approvals, and multi-step execution.
+All examples target the unified **Pawly v0.8.0** Leaderboard 3-Plane Engine (*Cloud Brain, Local Hands* — zero source code upload, 0-byte system-prompt invasion):
 
-| Example | What it demonstrates |
-| :--- | :--- |
-| [`quickstart_cloud.py`](./quickstart_cloud.py) | Register local `@pawly.skill` functions + `pawly.knowledge("./docs")`, connect to Pawly Cloud, pause on sensitive writes, and resume after approval |
-| [`agent_integration.py`](./agent_integration.py) | 1-line `pawly.wrap_agent_tools(...)` wrapper for LangGraph, OpenAI Agents SDK, CrewAI, or custom Python agent loops |
-| [`pawly.yaml`](./pawly.yaml) | Declarative config registering multi-spec skills & policy docs (`pawly register --config examples/pawly.yaml` & `pawly mcp --config examples/pawly.yaml`) |
-| [`specs/`](./specs/) | Sample skill definitions across `@pawly.skill`, MCP JSON, OpenAPI 3.1, `SKILL.md`, and Pawprint YAML |
+- [`byom_quickstart.py`](byom_quickstart.py) — End-to-end `pawly.register(...)` → `app.run(...)` → `app.approve(...)` with local `@pawly.skill` handlers, mounted policy knowledge base, and BYOM model pool.
+- [`langgraph_integration.py`](langgraph_integration.py) — Drop-in `app.tools()` integration for LangGraph, OpenAI Agents SDK, and CrewAI (exposes every registered tool with Plane-2 Static Contracts and Plane-3 Guards).
+- [`openai_session_loop.py`](openai_session_loop.py) — Custom OpenAI / Anthropic / vLLM loop using `app.session()` (`prepare()` → LLM → `review()` → `run_tools()` → `approve()`).
+- [`quickstart_cloud.py`](quickstart_cloud.py) — Minimal Pawly Cloud quickstart with write-approval resumption.
+- [`pawly.yaml`](pawly.yaml) — Declarative config for `pawly register --config`, `pawly doctor --config`, `pawly run --config`, and `pawly mcp --config`.
+- [`specs/`](specs/) — Multi-spec skill examples across Python (`@pawly.skill`), OpenAPI 3.1 JSON, MCP JSON, `SKILL.md`, and Pawprint YAML.

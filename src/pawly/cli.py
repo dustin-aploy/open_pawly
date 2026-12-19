@@ -1,4 +1,4 @@
-"""Pawly CLI — Pure thin client for registering skills & knowledge, connecting to Pawly Cloud, and running agents."""
+"""Unified Pawly CLI (`pawly` v0.8.0 — Leaderboard Cloud Engine, Local Hands)."""
 
 from __future__ import annotations
 
@@ -6,16 +6,13 @@ import argparse
 import json
 from pathlib import Path
 import sys
-from typing import Any
-import webbrowser
+from typing import Any, Sequence
 
-from pawly import __version__
-from pawly.app import PawlyApp
-from pawly.cloud_client import (
-    CloudAWMError,
-    DEFAULT_BILLING_URL,
+from . import __version__
+from .app import PawlyApp, register
+from .cloud_client import (
+    CloudAWMClient,
     clear_credentials,
-    credentials_file_path,
     load_credentials,
     mask_api_key,
     resolve_api_key,
@@ -23,951 +20,267 @@ from pawly.cloud_client import (
     run_browser_login,
     save_credentials,
 )
-from pawly.local_registry import LocalRegistry
-
-DEFAULT_WORKSPACE = ".pawly"
-
-_SPEC_TEMPLATES: dict[str, tuple[str, str]] = {
-    "python": (
-        "example_shop_skill.py",
-        '''"""Sample local Pawly skills (Cloud Brain, Local Hands — zero source upload)."""
-
-from __future__ import annotations
-
-import pawly
+from .local_registry import LocalRegistry
+from .models import list_builtin_models
+from .server import run_mcp_stdio
 
 
-@pawly.skill(domain="Commerce", description="Search local catalog products by query and max price.")
-def search_products(query: str, max_price: float = 350.0) -> dict:
-    return {
-        "query": query,
-        "max_price": max_price,
-        "results": [
-            {"sku": "WH-1000XM5", "name": "Sony WH-1000XM5", "price": 298.0, "in_stock": True},
-            {"sku": "QC-ULTRA", "name": "Bose QuietComfort Ultra", "price": 329.0, "in_stock": True},
-        ],
+def _print_json(data: Any) -> None:
+    print(json.dumps(data, indent=2, ensure_ascii=False, default=str))
+
+
+def _cmd_login(args: argparse.Namespace) -> int:
+    if args.api_key:
+        path = save_credentials(args.api_key, cloud_url=args.cloud_url)
+        print(f"Saved Pawly API key ({mask_api_key(args.api_key)}) to {path}")
+        return 0
+    print("Opening browser for Pawly Cloud authorization...")
+    info = run_browser_login(
+        cloud_url=args.cloud_url,
+        open_browser=not args.no_browser,
+        on_url_ready=lambda url: print(f"Authorization URL: {url}"),
+    )
+    _print_json(info)
+    return 0
+
+
+def _cmd_logout(_args: argparse.Namespace) -> int:
+    removed = clear_credentials()
+    print("Cleared ~/.pawly/credentials.json." if removed else "No saved credentials found.")
+    return 0
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    key, source = resolve_api_key(args.api_key)
+    reg = LocalRegistry(args.workspace)
+    creds = load_credentials()
+    payload = {
+        "sdk_version": __version__,
+        "engine_mode": "pawly-leaderboard-cloud",
+        "authenticated": bool(key),
+        "api_key_source": source,
+        "api_key_masked": mask_api_key(key) if key else None,
+        "cloud_url": resolve_cloud_url(args.cloud_url),
+        "email": creds.get("email"),
+        "project": creds.get("project"),
+        "workspace": str(reg.workspace_dir.resolve()),
+        "registered_skills": len(reg.list_skills()),
     }
+    _print_json(payload)
+    return 0
 
 
-@pawly.skill(
-    domain="Commerce",
-    description="Apply a discount coupon or place a checkout order (pauses for user approval).",
-    write=True,
-    require_approval=True,
-    approval_reason="Confirm SKU, quantity, and total amount before submitting the order.",
-)
-def place_order(sku: str, quantity: int = 1, coupon: str = "") -> dict:
-    return {
-        "status": "order_submitted",
-        "sku": sku,
-        "quantity": quantity,
-        "coupon": coupon or None,
+def _cmd_register(args: argparse.Namespace) -> int:
+    if args.config:
+        app = PawlyApp.from_config(args.config, strict=args.strict)
+    else:
+        app = register(
+            skills=args.paths or None,
+            knowledge=args.knowledge,
+            workspace=args.workspace,
+            strict=args.strict,
+        )
+    report = app.registration_report()
+    if args.json:
+        _print_json(report.to_dict())
+    else:
+        print(report.summary())
+    return 0 if report.passed else 1
+
+
+def _cmd_validate(args: argparse.Namespace) -> int:
+    app = PawlyApp.from_config(args.config) if args.config else PawlyApp(workspace=args.workspace)
+    report = app.registration_report()
+    if args.json:
+        _print_json(report.to_dict())
+    else:
+        print(report.summary())
+    return 0 if report.passed else 1
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    app = (
+        PawlyApp.from_config(args.config, api_key=args.api_key, cloud_url=args.cloud_url, api_url=args.api_url)
+        if args.config
+        else PawlyApp(
+            models=args.models or None,
+            knowledge=args.knowledge,
+            workspace=args.workspace,
+            api_key=args.api_key,
+            cloud_url=args.cloud_url,
+            api_url=args.api_url,
+        )
+    )
+    out = app.run(args.task, user_id=args.user_id or "", session_id=args.session_id)
+    if args.json:
+        _print_json(out.to_dict())
+    else:
+        print(f"[{out.status}] {out.reply}")
+        if out.needs_approval and out.approval is not None:
+            print(f"Approval required: id={out.approval.id} tool={out.approval.tool} args={out.approval.arguments}")
+    return 0
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    if getattr(args, "print_config", False):
+        mcp_args: list[str] = ["mcp"]
+        if args.config:
+            mcp_args.extend(["--config", str(Path(args.config).resolve())])
+        elif args.workspace and args.workspace != ".pawly":
+            mcp_args = ["--workspace", str(Path(args.workspace).resolve()), "mcp"]
+        if args.knowledge:
+            mcp_args.extend(["--knowledge", str(Path(args.knowledge).resolve())])
+        _print_json({"mcpServers": {"pawly": {"command": "pawly", "args": mcp_args}}})
+        return 0
+    app = (
+        PawlyApp.from_config(args.config, api_key=args.api_key, cloud_url=args.cloud_url, api_url=args.api_url)
+        if args.config
+        else PawlyApp(
+            knowledge=args.knowledge,
+            workspace=args.workspace,
+            api_key=args.api_key,
+            cloud_url=args.cloud_url,
+            api_url=args.api_url,
+        )
+    )
+    run_mcp_stdio(app)
+    return 0
+
+
+def _cmd_list(args: argparse.Namespace) -> int:
+    app = PawlyApp.from_config(args.config) if args.config else PawlyApp(workspace=args.workspace)
+    skills = [r.to_dict() for r in app.registry.list_skills() if r.operation != "knowledge"]
+    kb_docs = [doc.doc_id for doc in (app.knowledge.docs if app.knowledge is not None else [])]
+    payload = {
+        "workspace": str(app.registry.workspace_dir.resolve()),
+        "skill_count": len(skills),
+        "knowledge_count": len(kb_docs),
+        "skills": skills,
+        "knowledge_docs": kb_docs,
     }
-''',
-    ),
-    "mcp": (
-        "stripe_mcp_tools.json",
-        json.dumps(
-            {
-                "tools": [
-                    {
-                        "name": "stripe_list_invoices",
-                        "description": "Read recent customer billing invoices and payment status from Stripe",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {"customer_id": {"type": "string"}},
-                            "required": ["customer_id"],
-                        },
-                    },
-                    {
-                        "name": "stripe_issue_refund",
-                        "description": "Issue a refund for a Stripe charge (irreversible financial write action)",
-                        "require_approval": True,
-                        "approval_reason": "Confirm charge ID and refund amount before issuing a Stripe refund.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {"charge_id": {"type": "string"}, "amount_cents": {"type": "integer"}},
-                            "required": ["charge_id"],
-                        },
-                    },
-                ]
-            },
-            indent=2,
-        )
-        + "\n",
-    ),
-    "openapi": (
-        "orders_openapi.json",
-        json.dumps(
-            {
-                "openapi": "3.1.0",
-                "info": {"title": "Store Orders API", "version": "1.0.0"},
-                "paths": {
-                    "/v1/orders/{order_id}/tracking": {
-                        "get": {
-                            "operationId": "track_order_shipment",
-                            "summary": "Check live carrier tracking and delivery ETA for an order",
-                            "parameters": [{"name": "order_id", "in": "path", "required": True, "schema": {"type": "string"}}],
-                        }
-                    }
-                },
-            },
-            indent=2,
-        )
-        + "\n",
-    ),
-    "skill_md": (
-        "SKILL.md",
-        """---
-name: saas_renewal_negotiator
-category: Finance
----
+    if args.json:
+        _print_json(payload)
+    else:
+        print(f"Workspace: {payload['workspace']} ({len(skills)} skill(s), {len(kb_docs)} knowledge doc(s))")
+        for s in skills:
+            gate = " [approval]" if s.get("requires_handoff") else ""
+            print(f"  - {s['name']} ({s['operation']}{gate}): {s['description']}")
+        for doc_id in kb_docs:
+            print(f"  - [kb] {doc_id}")
+    return 0
 
-# SaaS Renewal Negotiator
 
-## Load When
-User wants to audit an upcoming enterprise SaaS renewal and negotiate a contract discount before approving.
-""",
-    ),
-    "pawprint": (
-        "payout_guardrail.pawprint.yaml",
-        """name: approve_wire_payout
-description: Initiate a bank wire payout to an external vendor account
-category: Finance
-operation: write
-require_user_confirmation: true
-inputs:
-  - name: vendor_id
-  - name: amount_usd
-""",
-    ),
-}
+def _cmd_models(args: argparse.Namespace) -> int:
+    rows = list(list_builtin_models())
+    if getattr(args, "json", False):
+        _print_json(rows)
+    else:
+        for row in rows:
+            print(f"{row['family']:28s} tier={row['tier']:8s} effort={row['default_effort']}")
+    return 0
 
-_AGENT_PROMPT_TEMPLATE = """You are integrating Pawly (Agent System 1 — powered by core ~20ms AWM, zero source upload).
 
-When registering local skills in this repository, follow these schema conventions:
-  1. Verb-noun `snake_case` naming (e.g. `search_products`, `issue_refund`, `track_order_shipment`).
-  2. Clear 1-sentence description stating what the skill does, when to use it, and what it returns.
-  3. Typed parameters (`str`, `int`, `float`, `bool`, `list`, `dict`) and a JSON-serializable `dict` return value.
-  4. Safety boundary: mark financial/external/irreversible writes with `write=True, require_approval=True`.
-  5. Keep all credentials in local environment variables — never embed secrets in descriptions or schema files.
-
-Quick integration flow (zero YAML required):
-1. Install Pawly & sign in:
-   pip install -U pawly && pawly login
-
-2. Register your local skills & policy docs (Python, OpenAPI, MCP JSON, SKILL.md, Pawprint):
-   pawly register ./skills --knowledge ./policies --json
-   (Or run `pawly init` if you want starter sample skills first.)
-
-3. Verify local schema health:
-   pawly doctor --json
-
-4. Plug into your existing Agent:
-   - Python Agent (LangGraph / OpenAI Agents / CrewAI): pass `tools=app.takeover_callables()`
-   - Raw OpenAI / Anthropic loop: pass `tools=app.openai_tools()` / `app.anthropic_tools()`
-   - Cursor / Claude Code (MCP): configure `"command": "pawly", "args": ["mcp"]`
-
-5. Standalone CLI dry-run / test:
-   pawly route "find wireless headphones under 350 USD and place an order" --json
-   pawly achieve "find wireless headphones under 350 USD and place an order" --json
-   (If status is "handoff_required", confirm with the user and run `pawly resume <run_id> --approve --json`.)
-
-6. Inspect local audit receipts:
-   pawly receipts --limit 10 --json"""
+def _cmd_memory(args: argparse.Namespace) -> int:
+    client = CloudAWMClient(api_key=args.api_key, cloud_url=args.cloud_url)
+    res = client.manage_memory(
+        action=args.mem_action,
+        user_id=args.user_id,
+        key=args.key or "",
+        value=args.value or "",
+    )
+    _print_json(res)
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pawly",
-        description="Pawly CLI — Agent System 1 SDK & MCP Client powered by core AWM (zero source upload).",
+        description="Pawly — Unified Leaderboard Engine SDK & CLI (Cloud Brain, Local Hands).",
     )
     parser.add_argument("-V", "--version", action="version", version=f"pawly {__version__}")
+    parser.add_argument("--workspace", default=".pawly", help="Local Pawly workspace dir (default: .pawly)")
+    parser.add_argument("--api-key", default=None, help="Explicit Pawly Cloud API key")
+    parser.add_argument("--cloud-url", default=None, help="Override Pawly Cloud URL")
+    parser.add_argument("--api-url", default=None, help="Override Pawly Cloud API URL")
 
-    subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
+    sub = parser.add_subparsers(dest="command")
 
-    # pawly init
-    p_init = subparsers.add_parser("init", help="Initialize .pawly/, pawly.yaml, starter skills & sample policy docs")
-    p_init.add_argument("directory", nargs="?", default=".", help="Project root directory (default: current directory)")
-    p_init.add_argument(
-        "--spec",
-        choices=["python", "mcp", "openapi", "skill_md", "pawprint", "all"],
-        default="python",
-        help="Spec template(s) to scaffold into skills/ (default: python)",
+    p_login = sub.add_parser("login", help="Authenticate with Pawly Cloud")
+    p_login.add_argument("--api-key", dest="api_key", default=None, help="Save API key directly without browser")
+    p_login.add_argument("--no-browser", action="store_true", help="Print URL instead of launching browser")
+    p_login.set_defaults(func=_cmd_login)
+
+    p_logout = sub.add_parser("logout", help="Remove locally stored Pawly Cloud credentials")
+    p_logout.set_defaults(func=_cmd_logout)
+
+    p_status = sub.add_parser("status", aliases=["whoami"], help="Show Pawly Cloud auth and local skill registry status")
+    p_status.set_defaults(func=_cmd_status)
+
+    p_reg = sub.add_parser("register", help="Register local skills and knowledge bases")
+    p_reg.add_argument("paths", nargs="*", help="Skill files or directories to register")
+    p_reg.add_argument("--knowledge", "-k", default=None, help="Knowledge base directory or file")
+    p_reg.add_argument("--config", "-c", default=None, help="Load from pawly.yaml / pawly.json")
+    p_reg.add_argument("--strict", action="store_true", help="Fail if any contract error exists")
+    p_reg.add_argument("--json", action="store_true")
+    p_reg.set_defaults(func=_cmd_register)
+
+    p_val = sub.add_parser("validate", aliases=["doctor"], help="Validate registered skills against Pawly Skill Contract")
+    p_val.add_argument("--config", "-c", default=None)
+    p_val.add_argument("--json", action="store_true")
+    p_val.set_defaults(func=_cmd_validate)
+
+    p_list = sub.add_parser("list", help="List locally registered skills and knowledge documents")
+    p_list.add_argument("--config", "-c", default=None)
+    p_list.add_argument("--json", action="store_true")
+    p_list.set_defaults(func=_cmd_list)
+
+    p_models = sub.add_parser("models", help="List built-in BYOM model profiles")
+    p_models.add_argument("--json", action="store_true")
+    p_models.set_defaults(func=_cmd_models)
+
+    p_run = sub.add_parser("run", help="Run a multi-step task via the unified Pawly Leaderboard Engine")
+    p_run.add_argument("task", help="Natural-language task or goal")
+    p_run.add_argument("--config", "-c", default=None)
+    p_run.add_argument("--knowledge", "-k", default=None)
+    p_run.add_argument("--model", dest="models", action="append", help="BYOM model ID (repeatable)")
+    p_run.add_argument("--user-id", default="")
+    p_run.add_argument("--session-id", default=None)
+    p_run.add_argument("--json", action="store_true")
+    p_run.set_defaults(func=_cmd_run)
+
+    p_mcp = sub.add_parser("mcp", help="Launch MCP stdio server exposing Plane-2 contract-wrapped registered tools")
+    p_mcp.add_argument("--config", "-c", default=None)
+    p_mcp.add_argument("--knowledge", "-k", default=None)
+    p_mcp.add_argument(
+        "--print-config",
+        action="store_true",
+        help="Print ready-to-paste MCP server JSON for Cursor, Claude Code, or Codex",
     )
-    p_init.add_argument("--workspace", default=None, help="Override local registry directory (default: <dir>/.pawly)")
-    p_init.add_argument("--no-example", action="store_true", help="Skip creating starter skill/doc files")
-    p_init.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+    p_mcp.set_defaults(func=_cmd_mcp)
 
-    # pawly login
-    p_login = subparsers.add_parser("login", help="Connect this workspace to Pawly Cloud via browser OAuth or API key")
-    p_login.add_argument("--api-key", default=None, help="Save an existing Pawly Cloud API key directly without opening a browser")
-    p_login.add_argument("--cloud-url", default=None, help="Override Pawly Cloud URL (default: https://developer.aploy.ai)")
-    p_login.add_argument("--no-browser", action="store_true", help="Print authorization URL instead of launching a browser automatically")
-    p_login.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly logout
-    p_logout = subparsers.add_parser("logout", help="Remove saved Pawly Cloud credentials from ~/.pawly/credentials.json")
-    p_logout.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly whoami
-    p_who = subparsers.add_parser("whoami", help="Show current Pawly Cloud authentication status and endpoint")
-    p_who.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly billing
-    p_bill = subparsers.add_parser("billing", help="Open Pawly Cloud account & quota settings in the browser")
-    p_bill.add_argument("--cloud-url", default=None, help="Override Pawly Cloud URL")
-    p_bill.add_argument("--no-browser", action="store_true", help="Print console URL without opening a browser")
-    p_bill.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly register
-    p_reg = subparsers.add_parser(
-        "register",
-        help="Register & validate local skills and knowledge bases (supports path, --knowledge, or --config pawly.yaml)",
-    )
-    p_reg.add_argument("path", nargs="?", default=None, help="File or directory containing local skill specs")
-    p_reg.add_argument("--knowledge", action="append", default=[], help="Knowledge folder or document path(s) to register (repeatable)")
-    p_reg.add_argument("--config", default=None, help="Register skills & knowledge from pawly.yaml")
-    p_reg.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
-    p_reg.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly list
-    p_list = subparsers.add_parser("list", help="List locally registered skills and knowledge sources")
-    p_list.add_argument("--domain", default=None, help="Filter by domain (e.g. Commerce, Finance, Documents)")
-    p_list.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
-    p_list.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly doctor (alias: validate)
-    for cmd_name, help_text in (
-        ("doctor", "Validate local skill schemas and check Pawly Cloud connection status"),
-        ("validate", "Alias for `pawly doctor`"),
-    ):
-        p_doc = subparsers.add_parser(cmd_name, help=help_text)
-        p_doc.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
-        p_doc.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly route (alias: try)
-    for cmd_name, help_text in (
-        ("route", "Plan a natural-language goal using Pawly Cloud (dry-run, schema-only, zero source upload)"),
-        ("try", "Alias for `pawly route`"),
-    ):
-        p_route = subparsers.add_parser(cmd_name, help=help_text)
-        p_route.add_argument("query", help="Natural-language user goal to plan")
-        p_route.add_argument("--domain", default=None, help="Optional domain hint (e.g. Commerce, Finance)")
-        p_route.add_argument("--user-id", default=None, help="Optional end-user ID for persistent preferences")
-        p_route.add_argument("--limit", type=int, default=5, help="Max matched steps (default: 5)")
-        p_route.add_argument("--api-key", default=None, help="Optional explicit Pawly Cloud API key")
-        p_route.add_argument("--cloud-url", default=None, help="Optional override Pawly Cloud URL")
-        p_route.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
-        p_route.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly achieve
-    p_ach = subparsers.add_parser(
-        "achieve",
-        help="End-to-end execution: Pawly Cloud plans -> safe local reads run -> sensitive writes pause for approval",
-    )
-    p_ach.add_argument("goal", help="Natural-language user goal to achieve")
-    p_ach.add_argument("--args", default="{}", help="Optional JSON object of arguments for local skill handlers")
-    p_ach.add_argument("--approve", action="store_true", help="Pre-approve sensitive write actions in this run")
-    p_ach.add_argument("--domain", default=None, help="Optional domain hint")
-    p_ach.add_argument("--user-id", default=None, help="Optional end-user ID for persistent preferences")
-    p_ach.add_argument("--limit", type=int, default=5, help="Max matched steps (default: 5)")
-    p_ach.add_argument("--api-key", default=None, help="Optional explicit Pawly Cloud API key")
-    p_ach.add_argument("--cloud-url", default=None, help="Optional override Pawly Cloud URL")
-    p_ach.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
-    p_ach.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly resume
-    p_res = subparsers.add_parser("resume", help="Resume a paused `handoff_required` run after explicit user approval")
-    p_res.add_argument("run_id", help="Run ID returned by `pawly achieve`")
-    p_res.add_argument("--approve", action="store_true", help="Approve and execute the paused sensitive step(s)")
-    p_res.add_argument("--args", default="{}", help='Optional JSON object of additional arguments (e.g. \'{"sku": "WH-1000XM5"}\')')
-    p_res.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
-    p_res.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly exec (alias: run)
-    for cmd_name, help_text in (
-        ("exec", "Execute a registered local Python skill directly under local approval boundaries"),
-        ("run", "Alias for `pawly exec`"),
-    ):
-        p_run = subparsers.add_parser(cmd_name, help=help_text)
-        p_run.add_argument("skill_name", help="Registered skill name to execute")
-        p_run.add_argument("--args", default="{}", help='JSON object of keyword arguments (e.g. \'{"query": "headphones"}\')')
-        p_run.add_argument("--approve", action="store_true", help="Explicitly approve sensitive write actions")
-        p_run.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
-        p_run.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly memory
-    p_mem = subparsers.add_parser("memory", help="Manage persistent per-user memories in Pawly Cloud")
-    p_mem.add_argument("action", choices=["list", "set", "delete", "clear"], help="Memory operation")
-    p_mem.add_argument("--user-id", required=True, help="End-user ID (e.g. usr_alice)")
-    p_mem.add_argument("--key", default="", help="Memory key (e.g. preferred_channel, budget_usd)")
-    p_mem.add_argument("--value", default="", help="Memory value for `set`")
-    p_mem.add_argument("--category", default="preference", help="Memory category (default: preference)")
-    p_mem.add_argument("--memory-id", default="", help="Specific memory ID for `delete`")
-    p_mem.add_argument("--api-key", default=None, help="Optional explicit Pawly Cloud API key")
-    p_mem.add_argument("--cloud-url", default=None, help="Optional override Pawly Cloud URL")
-    p_mem.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly receipts
-    p_rec = subparsers.add_parser("receipts", help="Inspect recent local routing & execution receipts")
-    p_rec.add_argument("--limit", type=int, default=10, help="Number of recent receipts to display (default: 10)")
-    p_rec.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
-    p_rec.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly mcp (Thin Cloud-backed MCP JSON-RPC 2.0 stdio bridge)
-    p_mcp = subparsers.add_parser("mcp", help="Launch Pawly MCP stdio server (`pawly_run` & `pawly_approve` backed by Pawly Cloud)")
-    p_mcp.add_argument("--config", default=None, help="Path to pawly.yaml or pawly.json config file")
-    p_mcp.add_argument("--skills", action="append", default=[], help="Skill file/directory path(s) (repeatable)")
-    p_mcp.add_argument("--knowledge", action="append", default=[], help="Knowledge file/directory path(s) (repeatable)")
-    p_mcp.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
-    p_mcp.add_argument("--api-key", default=None, help="Optional explicit Pawly Cloud API key")
-    p_mcp.add_argument("--cloud-url", default=None, help="Optional override Pawly Cloud URL")
-    p_mcp.add_argument("--no-strict", action="store_true", help="Start even if local schema validation reports errors")
-
-    # pawly runtime-prompt
-    p_rp = subparsers.add_parser("runtime-prompt", help="Print the 3-line takeover rules for your host Agent Runtime")
-    p_rp.add_argument("--config", default=None, help="Path to pawly.yaml or pawly.json config file")
-    p_rp.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="Local registry directory (default: .pawly)")
-    p_rp.add_argument("--lang", choices=["en", "zh"], default="en", help="Prompt language (default: en)")
-    p_rp.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
-
-    # pawly agent-prompt
-    p_ap = subparsers.add_parser("agent-prompt", help="Print a ready-to-paste Pawly setup guide for AI coding agents")
-    p_ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+    p_mem = sub.add_parser("memory", help="Manage persistent per-user preferences in Pawly Cloud")
+    p_mem.add_argument("mem_action", choices=["list", "set", "delete", "clear"])
+    p_mem.add_argument("--user-id", required=True)
+    p_mem.add_argument("--key", default="")
+    p_mem.add_argument("--value", default="")
+    p_mem.set_defaults(func=_cmd_memory)
 
     return parser
 
 
-def _emit(payload: dict[str, Any] | list[Any], *, as_json: bool, human_lines: list[str]) -> None:
-    if as_json:
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
-    else:
-        print("\n".join(human_lines))
-
-
-def _parse_args_json(raw: str | None) -> dict[str, Any]:
-    try:
-        parsed = json.loads(raw) if raw else {}
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid --args JSON: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise ValueError("--args must be a JSON object (e.g. '{\"query\": \"headphones\"}').")
-    return parsed
-
-
-def _format_quota_banner(result: dict[str, Any]) -> str:
-    auth_mode = str(result.get("auth_mode") or "trial")
-    if auth_mode == "trial":
-        return f"Pawly Cloud (trial {result.get('trial_used')}/{result.get('trial_limit')} · {result.get('trial_remaining')} left)"
-    if auth_mode == "starter":
-        return f"Pawly Cloud (Starter {result.get('quota_used')}/{result.get('quota_limit')} · {result.get('quota_remaining')} left)"
-    return "Pawly Cloud (Connected · schema-only)"
-
-
-def _build_app_from_args(args: argparse.Namespace, *, strict: bool = False) -> PawlyApp:
-    explicit_config = getattr(args, "config", None)
-    skills_arg = getattr(args, "skills", None) or []
-    knowledge_arg = getattr(args, "knowledge", None) or []
-    ws_name = getattr(args, "workspace", DEFAULT_WORKSPACE)
-
-    if explicit_config:
-        return PawlyApp.from_config(
-            explicit_config,
-            workspace=ws_name if ws_name != DEFAULT_WORKSPACE else None,
-            api_key=getattr(args, "api_key", None),
-            cloud_url=getattr(args, "cloud_url", None),
-            strict=strict,
-        )
-
-    # Zero-YAML default: load `.pawly/` directly; only auto-load `./pawly.yaml` if present
-    # and no explicit paths or existing `.pawly/registry.json` are already configured.
-    default_cfg = Path("pawly.yaml")
-    ws_registry = Path(ws_name) / "registry.json"
-    if not skills_arg and not knowledge_arg and not ws_registry.exists() and default_cfg.exists():
-        return PawlyApp.from_config(
-            default_cfg,
-            workspace=ws_name if ws_name != DEFAULT_WORKSPACE else None,
-            api_key=getattr(args, "api_key", None),
-            cloud_url=getattr(args, "cloud_url", None),
-            strict=strict,
-        )
-
-    app = PawlyApp(
-        workspace=ws_name,
-        api_key=getattr(args, "api_key", None),
-        cloud_url=getattr(args, "cloud_url", None),
-    )
-    for sp in skills_arg:
-        app.registry.register_path(sp)
-    for kp in knowledge_arg:
-        app.register_knowledge(kp, name=Path(kp).stem or "default")
-    if strict:
-        report = app.registration_report()
-        if not report.passed:
-            raise ValueError(report.summary())
-    return app
-
-
-def _cmd_init(args: argparse.Namespace) -> int:
-    root = Path(args.directory).resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    ws_dir = Path(args.workspace).resolve() if args.workspace else (root / DEFAULT_WORKSPACE)
-    app = PawlyApp(workspace=ws_dir)
-    created: list[str] = []
-
-    if not ws_dir.exists():
-        ws_dir.mkdir(parents=True, exist_ok=True)
-    if not app.registry.registry_path.exists():
-        app.registry._save()
-        created.append(str(app.registry.registry_path))
-
-    registered_skills = 0
-    registered_docs = 0
-    if not args.no_example:
-        skills_dir = root / "skills"
-        skills_dir.mkdir(parents=True, exist_ok=True)
-        selected_specs = list(_SPEC_TEMPLATES.keys()) if args.spec == "all" else [args.spec]
-        for spec_key in selected_specs:
-            filename, body = _SPEC_TEMPLATES[spec_key]
-            target_file = skills_dir / filename
-            if not target_file.exists():
-                target_file.write_text(body, encoding="utf-8")
-                created.append(str(target_file))
-            recs = app.registry.register_path(target_file)
-            registered_skills += len(recs)
-
-        docs_dir = root / "docs"
-        docs_dir.mkdir(parents=True, exist_ok=True)
-        sample_doc = docs_dir / "refund_policy.md"
-        if not sample_doc.exists():
-            sample_doc.write_text(
-                "# Refund & Return Policy\n\n"
-                "- Delivered orders may be returned within 30 days for a full refund.\n"
-                "- Sensitive writes (refunds, cancellations, payouts) require explicit user approval.\n",
-                encoding="utf-8",
-            )
-            created.append(str(sample_doc))
-        ks = app.register_knowledge(docs_dir, name="policies")
-        registered_docs = ks.doc_count
-
-        config_file = root / "pawly.yaml"
-        if not config_file.exists():
-            config_file.write_text(
-                "# Pawly declarative configuration (`pawly register --config pawly.yaml` & `pawly mcp --config pawly.yaml`)\n"
-                "mode: router\n\n"
-                "models:\n"
-                "  - openai/gpt-6-luna\n"
-                "  - anthropic/claude-sonnet-4.5\n"
-                "  - openai/gpt-6.1-sol\n\n"
-                "skills:\n"
-                "  - ./skills\n\n"
-                "knowledge:\n"
-                "  - ./docs\n",
-                encoding="utf-8",
-            )
-            created.append(str(config_file))
-
-    payload = {
-        "status": "initialized",
-        "workspace": str(ws_dir),
-        "spec": args.spec,
-        "created": created,
-        "registered_skills": registered_skills,
-        "registered_knowledge_docs": registered_docs,
-        "next_steps": [
-            "pawly login",
-            'pawly achieve "find wireless headphones under 350 USD and place an order"',
-            "pawly mcp",
-        ],
-    }
-    lines = [
-        f"Initialized Pawly workspace at {ws_dir} (spec: {args.spec})",
-        f"Registered {registered_skills} starter skill(s) and {registered_docs} policy doc(s) locally (zero source upload).",
-    ]
-    if created:
-        lines.append("Created:")
-        lines.extend(f"  - {p}" for p in created)
-    lines.append("Next:")
-    lines.append("  pawly login")
-    lines.append('  pawly achieve "find wireless headphones under 350 USD and place an order"')
-    lines.append("  pawly mcp   # attach to Cursor / Claude Code (no config flag needed)")
-    _emit(payload, as_json=args.json, human_lines=lines)
-    return 0
-
-
-def _cmd_login(args: argparse.Namespace) -> int:
-    cloud_url = resolve_cloud_url(args.cloud_url)
-    if args.api_key:
-        clean_key = args.api_key.strip()
-        cred_path = save_credentials(clean_key, cloud_url=cloud_url)
-        payload = {
-            "status": "authenticated",
-            "api_key_masked": mask_api_key(clean_key),
-            "cloud_url": cloud_url,
-            "credentials_path": str(cred_path),
-        }
-        lines = [
-            f"Saved Pawly Cloud API key ({payload['api_key_masked']}) to {cred_path}",
-            f"Connected to Pawly Cloud at {cloud_url}",
-        ]
-        _emit(payload, as_json=args.json, human_lines=lines)
-        return 0
-
-    def _announce(url: str) -> None:
-        if not args.json:
-            print("Opening browser to connect Pawly CLI to Pawly Cloud...")
-            print(f"If your browser does not open automatically, visit:\n  {url}\n")
-
-    result = run_browser_login(
-        cloud_url=cloud_url,
-        open_browser=not args.no_browser,
-        on_url_ready=_announce,
-    )
-    lines = [
-        f"Authorized! Saved Pawly Cloud API key ({result['api_key_masked']}) to {result['credentials_path']}",
-        f"Project: {result.get('project') or 'Pawly CLI'}",
-        'Run now: pawly achieve "find wireless headphones under 350 USD and place an order"',
-    ]
-    _emit(result, as_json=args.json, human_lines=lines)
-    return 0
-
-
-def _cmd_logout(args: argparse.Namespace) -> int:
-    removed = clear_credentials()
-    payload = {
-        "status": "logged_out",
-        "removed": removed,
-        "credentials_path": str(credentials_file_path()),
-    }
-    lines = [
-        "Removed saved Pawly Cloud credentials." if removed else "No saved Pawly Cloud credentials found.",
-    ]
-    _emit(payload, as_json=args.json, human_lines=lines)
-    return 0
-
-
-def _cmd_whoami(args: argparse.Namespace) -> int:
-    key, source = resolve_api_key()
-    creds = load_credentials()
-    cloud_url = resolve_cloud_url()
-    payload = {
-        "authenticated": bool(key),
-        "source": source,
-        "api_key_masked": mask_api_key(key) if key else None,
-        "email": creds.get("email"),
-        "project": creds.get("project"),
-        "cloud_url": cloud_url,
-        "credentials_path": str(credentials_file_path()),
-    }
-    if key:
-        lines = [
-            f"Authenticated to Pawly Cloud ({cloud_url})",
-            f"  API key: {payload['api_key_masked']} (source: {source})",
-        ]
-        if creds.get("email"):
-            lines.append(f"  Account: {creds['email']}")
-        if creds.get("project"):
-            lines.append(f"  Project: {creds['project']}")
-    else:
-        lines = [
-            f"Not logged in ({cloud_url}).",
-            "Run `pawly login` to connect this workspace to Pawly Cloud.",
-        ]
-    _emit(payload, as_json=args.json, human_lines=lines)
-    return 0
-
-
-def _cmd_billing(args: argparse.Namespace) -> int:
-    cloud_url = resolve_cloud_url(args.cloud_url)
-    billing_url = f"{cloud_url}/billing/payment-methods?from=cli"
-    if not args.no_browser and not args.json:
-        webbrowser.open(billing_url, new=2)
-    payload = {
-        "status": "billing_url_ready",
-        "billing_url": billing_url,
-    }
-    lines = [
-        "Open Pawly Cloud Console:",
-        f"  {billing_url}",
-    ]
-    _emit(payload, as_json=args.json, human_lines=lines)
-    return 0
-
-
-def _cmd_register(args: argparse.Namespace) -> int:
-    config_path = getattr(args, "config", None)
-    if not config_path and not args.path and not args.knowledge and Path("pawly.yaml").exists():
-        config_path = "pawly.yaml"
-
-    if config_path:
-        app = PawlyApp.from_config(
-            config_path,
-            workspace=args.workspace if args.workspace != DEFAULT_WORKSPACE else None,
-            strict=False,
-        )
-        report = app.registration_report()
-        payload = {
-            "status": "registered" if report.passed else "contract_failed",
-            "config": str(Path(config_path).resolve()),
-            "workspace": str(app.registry.workspace_dir.resolve()),
-            "models": app.models,
-            "mode": app.mode,
-            "report": report.to_dict(),
-        }
-        lines = [report.summary()]
-        if app.models:
-            lines.append(f"  BYOM models: {', '.join(app.models)} (mode: {app.mode})")
-        _emit(payload, as_json=args.json, human_lines=lines)
-        return 0 if report.passed else 2
-
-    if not args.path and not args.knowledge:
-        raise ValueError("Provide a skill path (`pawly register ./skills`) or `--knowledge ./policies`.")
-
-    app = PawlyApp(workspace=args.workspace)
-    skill_records = app.registry.register_path(args.path) if args.path else []
-    kb_docs = 0
-    for kp in (args.knowledge or []):
-        ks = app.register_knowledge(kp, name=Path(kp).stem or "default")
-        kb_docs += ks.doc_count
-
-    report = app.registration_report()
-    payload = {
-        "status": "registered" if report.passed else "contract_failed",
-        "workspace": str(app.registry.workspace_dir.resolve()),
-        "skill_count": len(skill_records),
-        "knowledge_doc_count": kb_docs,
-        "skills": [r.to_dict() for r in skill_records],
-        "report": report.to_dict(),
-    }
-    lines = [report.summary()]
-    for rec in skill_records:
-        gate = "approval" if rec.requires_handoff else rec.operation
-        lines.append(f"  - {rec.name} [{rec.domain} · {rec.format} · {gate}] — {rec.description}")
-    _emit(payload, as_json=args.json, human_lines=lines)
-    return 0 if report.passed else 2
-
-
-def _cmd_list(args: argparse.Namespace) -> int:
-    registry = LocalRegistry(args.workspace)
-    records = registry.list_skills(domain=args.domain)
-    payload = {
-        "workspace": str(registry.workspace_dir.resolve()),
-        "count": len(records),
-        "skills": [r.to_dict() for r in records],
-    }
-    if not records:
-        lines = ["No local skills or knowledge docs registered. Run `pawly init --spec all` or `pawly register <path>`."]
-    else:
-        lines = [f"Registered local items ({len(records)}):"]
-        for rec in records:
-            gate = "pauses for approval" if rec.requires_handoff else rec.operation
-            lines.append(f"  - {rec.name} ({rec.domain} · {rec.format} · {gate})")
-            if rec.description:
-                lines.append(f"      {rec.description}")
-    _emit(payload, as_json=args.json, human_lines=lines)
-    return 0
-
-
-def _cmd_doctor(args: argparse.Namespace) -> int:
-    app = PawlyApp(workspace=args.workspace)
-    report = app.registration_report()
-    key, source = resolve_api_key()
-    payload = {
-        "ok": report.passed,
-        "skill_count": report.skill_count,
-        "knowledge_count": report.knowledge_count,
-        "error_count": report.error_count,
-        "warning_count": report.warning_count,
-        "authenticated": bool(key),
-        "auth_source": source,
-        "issues": [i.to_dict() for i in report.issues],
-    }
-    lines = [
-        f"Pawly Doctor — {report.skill_count} skill(s), {report.knowledge_count} knowledge doc(s) | "
-        f"Auth: {'authenticated (' + source + ')' if key else 'not logged in (run pawly login)'}",
-    ]
-    if not report.issues:
-        lines.append("All local skill schemas passed validation.")
-    else:
-        for issue in report.issues:
-            tag = "ERROR" if issue.severity == "error" else "WARN "
-            lines.append(f"  [{tag}] {issue.skill} ({issue.rule}): {issue.message}")
-    _emit(payload, as_json=args.json, human_lines=lines)
-    return 0 if report.passed else 1
-
-
-def _handle_gate_statuses(result: dict[str, Any], *, as_json: bool) -> int | None:
-    status = str(result.get("status") or "")
-    if status == "login_required":
-        lines = [
-            "Connect to Pawly Cloud to continue:",
-            "  pawly login",
-            f"Or visit: {result.get('login_url')}",
-        ]
-        _emit(result, as_json=as_json, human_lines=lines)
-        return 3
-    if status == "payment_required":
-        lines = [
-            result.get("message") or "Workspace quota reached on Pawly Cloud.",
-            "Open Pawly Cloud console to manage workspace limits:",
-            "  pawly billing",
-            f"Or visit: {result.get('billing_url') or DEFAULT_BILLING_URL}",
-        ]
-        _emit(result, as_json=as_json, human_lines=lines)
-        return 4
-    return None
-
-
-def _cmd_route(args: argparse.Namespace) -> int:
-    registry = LocalRegistry(args.workspace)
-    result = registry.route(
-        args.query,
-        limit=args.limit,
-        domain=args.domain,
-        api_key=args.api_key,
-        cloud_url=args.cloud_url,
-        user_id=args.user_id,
-    )
-    gate_rc = _handle_gate_statuses(result, as_json=args.json)
-    if gate_rc is not None:
-        return gate_rc
-
-    pct = round(float(result.get("confidence") or 0.0) * 100)
-    status = str(result.get("status") or "ready")
-    mode_banner = _format_quota_banner(result)
-
-    lines = [
-        f"Goal: {result['query']}",
-        f"Engine: {mode_banner} | Status: {status} | Confidence: {pct}% | Latency: {result['latency_ms']} ms",
-    ]
-    if result.get("assistant_reply"):
-        lines.append(f"Summary: {result['assistant_reply']}")
-
-    steps = result.get("steps") or []
-    if not steps:
-        lines.append(result.get("message") or "No matching actions found.")
-    else:
-        lines.append("Planned steps:")
-        for step in steps:
-            flag = " [PAUSES FOR APPROVAL]" if step.get("requires_handoff") else ""
-            src_tag = "local" if step.get("source") == "local_skill" else "cloud"
-            lines.append(
-                f"  {step['step']}. {step['skill']} ({step['domain']} · {step['operation']} · {src_tag} · {round(float(step.get('confidence', 0.8))*100)}%){flag}"
-            )
-            if step.get("requires_handoff") and step.get("handoff_reason"):
-                lines.append(f"     -> {step['handoff_reason']}")
-
-    _emit(result, as_json=args.json, human_lines=lines)
-    return 0
-
-
-def _cmd_achieve(args: argparse.Namespace) -> int:
-    parsed_args = _parse_args_json(args.args)
-    app = PawlyApp(workspace=args.workspace, api_key=args.api_key, cloud_url=args.cloud_url)
-    res = app.achieve(
-        args.goal,
-        arguments=parsed_args,
-        approved=args.approve,
-        domain=args.domain,
-        limit=args.limit,
-        user_id=args.user_id,
-    )
-    payload = res.to_dict()
-    if res.status in {"login_required", "payment_required"}:
-        gate_rc = _handle_gate_statuses({**res.plan, **payload}, as_json=args.json)
-        return gate_rc if gate_rc is not None else 1
-
-    pct = round(res.confidence * 100)
-    banner = _format_quota_banner(res.plan)
-    lines = [f"Run: {res.run_id} | Status: {res.status} | Confidence: {pct}% | {banner}"]
-    if res.executed_steps:
-        lines.append("Executed local steps:")
-        for step in res.executed_steps:
-            lines.append(f"  - {step['skill']}: {step['status']}")
-            if step.get("result") is not None:
-                lines.append("    " + json.dumps(step["result"], ensure_ascii=False))
-    if res.status == "handoff_required" and res.pending_handoff:
-        ph = res.pending_handoff
-        lines.append(f"Paused for user approval before `{ph['skill']}`:")
-        lines.append(f"  Reason: {ph.get('reason')}")
-        lines.append(f"  Resume: pawly resume {res.run_id} --approve")
-        _emit(payload, as_json=args.json, human_lines=lines)
-        return 2
-
-    lines.append(f"Receipts: {res.receipt_path}")
-    _emit(payload, as_json=args.json, human_lines=lines)
-    return 0
-
-
-def _cmd_resume(args: argparse.Namespace) -> int:
-    parsed_args = _parse_args_json(args.args)
-    app = PawlyApp(workspace=args.workspace)
-    res = app.resume(args.run_id, approved=args.approve, arguments=parsed_args)
-    payload = res.to_dict()
-    if res.status == "handoff_required":
-        lines = [f"Run {res.run_id} remains paused. Pass `--approve` to execute the pending step(s)."]
-        _emit(payload, as_json=args.json, human_lines=lines)
-        return 2
-    lines = [f"Resumed & completed run {res.run_id} locally."]
-    for step in res.executed_steps:
-        lines.append(f"  - {step['skill']}: {step['status']}")
-    lines.append(f"Receipts: {res.receipt_path}")
-    _emit(payload, as_json=args.json, human_lines=lines)
-    return 0
-
-
-def _cmd_exec(args: argparse.Namespace) -> int:
-    registry = LocalRegistry(args.workspace)
-    parsed_args = _parse_args_json(args.args)
-    result = registry.run(args.skill_name, parsed_args, approved=args.approve)
-    if result["status"] == "handoff_required":
-        lines = [
-            f"Paused before running `{result['skill']}` (approval required).",
-            f"Reason: {result.get('handoff_reason')}",
-            "Re-run with `--approve` to execute locally.",
-        ]
-        _emit(result, as_json=args.json, human_lines=lines)
-        return 2
-
-    lines = [
-        f"Executed `{result['skill']}` locally in {result['latency_ms']} ms (status: {result['status']}).",
-        json.dumps(result["result"], indent=2, ensure_ascii=False),
-        f"Receipt: {result['receipt_path']}",
-    ]
-    _emit(result, as_json=args.json, human_lines=lines)
-    return 0
-
-
-def _cmd_memory(args: argparse.Namespace) -> int:
-    app = PawlyApp(api_key=args.api_key, cloud_url=args.cloud_url)
-    if args.action == "list":
-        result = app.memories(args.user_id)
-    elif args.action == "set":
-        result = app.remember(args.user_id, args.key, args.value, category=args.category)
-    elif args.action == "clear":
-        result = app.forget(args.user_id, clear_all=True)
-    else:
-        result = app.forget(args.user_id, key=args.key, memory_id=args.memory_id)
-    memories = result.get("memories") or []
-    lines = [f"User Memory ({args.user_id}) — action: {args.action} | {len(memories)} active memor{'y' if len(memories) == 1 else 'ies'}"]
-    for item in memories:
-        lines.append(f"  - {item.get('key')}: {item.get('value')} ({item.get('category', 'preference')})")
-    _emit(result, as_json=args.json, human_lines=lines)
-    return 0
-
-
-def _cmd_receipts(args: argparse.Namespace) -> int:
-    registry = LocalRegistry(args.workspace)
-    items = registry.read_receipts(limit=args.limit)
-    payload = {
-        "workspace": str(registry.workspace_dir.resolve()),
-        "count": len(items),
-        "receipts": items,
-    }
-    if not items:
-        lines = ["No local receipts recorded yet."]
-    else:
-        lines = [f"Recent local receipts ({len(items)}):"]
-        for item in items:
-            kind = item.get("kind", "event")
-            status = item.get("status", "")
-            summary = item.get("query") or item.get("skill") or ""
-            lines.append(f"  - [{item.get('timestamp', '')}] {kind} ({status}) {summary}")
-    _emit(payload, as_json=args.json, human_lines=lines)
-    return 0
-
-
-def _cmd_mcp(args: argparse.Namespace) -> int:
-    from pawly.server import run_mcp_stdio
-
-    app = _build_app_from_args(args, strict=not getattr(args, "no_strict", False))
-    print(app.registration_report().summary(), file=sys.stderr)
-    run_mcp_stdio(app)
-    return 0
-
-
-def _cmd_runtime_prompt(args: argparse.Namespace) -> int:
-    app = _build_app_from_args(args, strict=False)
-    prompt = app.runtime_prompt(lang=args.lang)
-    _emit({"lang": args.lang, "prompt": prompt}, as_json=args.json, human_lines=[prompt])
-    return 0
-
-
-def _cmd_agent_prompt(args: argparse.Namespace) -> int:
-    payload = {"prompt": _AGENT_PROMPT_TEMPLATE}
-    _emit(payload, as_json=args.json, human_lines=[_AGENT_PROMPT_TEMPLATE])
-    return 0
-
-
-def main(argv: list[str] | None = None) -> int:
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-
+def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    if not raw_argv:
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    fn = getattr(args, "func", None)
+    if fn is None:
         parser.print_help()
         return 0
-
-    args = parser.parse_args(raw_argv)
     try:
-        if args.command == "init":
-            return _cmd_init(args)
-        if args.command == "login":
-            return _cmd_login(args)
-        if args.command == "logout":
-            return _cmd_logout(args)
-        if args.command == "whoami":
-            return _cmd_whoami(args)
-        if args.command == "billing":
-            return _cmd_billing(args)
-        if args.command == "register":
-            return _cmd_register(args)
-        if args.command == "list":
-            return _cmd_list(args)
-        if args.command in {"doctor", "validate"}:
-            return _cmd_doctor(args)
-        if args.command in {"route", "try"}:
-            return _cmd_route(args)
-        if args.command == "achieve":
-            return _cmd_achieve(args)
-        if args.command == "resume":
-            return _cmd_resume(args)
-        if args.command in {"exec", "run"}:
-            return _cmd_exec(args)
-        if args.command == "memory":
-            return _cmd_memory(args)
-        if args.command == "receipts":
-            return _cmd_receipts(args)
-        if args.command == "mcp":
-            return _cmd_mcp(args)
-        if args.command == "runtime-prompt":
-            return _cmd_runtime_prompt(args)
-        if args.command == "agent-prompt":
-            return _cmd_agent_prompt(args)
-        parser.print_help()
-        return 0
-    except CloudAWMError as exc:
-        payload = {
-            "error": exc.code,
-            "message": str(exc),
-            "status_code": exc.status_code,
-            "login_url": exc.login_url,
-            "billing_url": exc.billing_url,
-        }
-        if getattr(args, "json", False):
-            print(json.dumps(payload, indent=2), file=sys.stderr)
-        else:
-            print(f"Pawly Cloud error ({exc.code}): {exc}", file=sys.stderr)
-            if exc.login_url:
-                print(f"Run `pawly login` or visit {exc.login_url}", file=sys.stderr)
-        return 1
+        return int(fn(args))
     except Exception as exc:
-        if getattr(args, "json", False):
-            print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        else:
-            print(f"Error: {exc}", file=sys.stderr)
+        print(f"Error: {exc}", file=sys.stderr)
         return 1
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     raise SystemExit(main())

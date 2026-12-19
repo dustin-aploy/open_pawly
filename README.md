@@ -6,7 +6,7 @@
 
 <p>
   <strong>Agent System 1 — powered by its core ~20ms Action World Model (AWM).</strong><br />
-  Official Python SDK, CLI &amp; MCP client. Register local skills &amp; knowledge bases in 3 lines — make lightweight models beat bare <code>gpt-6.1-sol</code> at <strong>8× lower LLM cost</strong> and <strong>2.7× faster latency</strong>, with <strong>0-byte prompt invasion</strong> and <strong>zero source upload</strong>.
+  Make lightweight models beat bare <code>gpt-6.1-sol</code> at <strong>8× lower LLM cost</strong> and <strong>2.7× faster latency</strong> — with <strong>0-byte prompt invasion</strong> and <strong>zero dependencies</strong>.
 </p>
 
 <p>
@@ -22,7 +22,7 @@
   <a href="#quickstart">Quickstart</a> &nbsp;·&nbsp;
   <a href="#benchmarks">Benchmarks</a> &nbsp;·&nbsp;
   <a href="#why-pawly">Why Pawly</a> &nbsp;·&nbsp;
-  <a href="#how-it-works">How It Works</a> &nbsp;·&nbsp;
+  <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
   <a href="#integrations">Integrations</a> &nbsp;·&nbsp;
   <a href="#cli-reference">CLI</a>
 </p>
@@ -37,151 +37,75 @@
 
 ## Quickstart
 
-Zero external dependencies · Pure Python 3.10+ · **Zero YAML required** · **Cloud AWM · Zero Source Upload** (your agent's handler code and credentials stay in your environment).
+Zero external dependencies · Pure Python 3.10+ · **Zero YAML required** · Bring Your Own Models (BYOM) from OpenAI, Anthropic, Gemini, DeepSeek, Qwen, Ollama, or vLLM.
 
 ### Recommended Path — Add Agent System 1 to Your Python Agent (3 Steps)
 
-#### 1. Install & Sign In
-
 ```bash
+# 1. Install & sign in (500 free Task Runs/mo, no card required)
 pip install -U pawly && pawly login
 ```
-
-*(500 free Task Runs/month, no credit card required.)*
-
-#### 2. Register Your Skills & Policies (Unified Across All Formats)
-
-Whether your tools are Python functions (`@pawly.skill`), a local folder, OpenAPI JSON, MCP JSON, or `SKILL.md`, register them once through **`pawly.register(...)`** — all formats share the exact same runtime interface:
 
 ```python
 import pawly
+from langgraph.prebuilt import create_react_agent  # Also works with OpenAI Agents / CrewAI
 
-@pawly.skill(description="Search local catalog products by query and max price.")
-def search_products(query: str, max_price: float = 350.0) -> dict:
-    return {"results": [{"sku": "WH-1000XM5", "price": 298.0}]}
+@pawly.skill(description="Look up a customer profile and order_ids by email.")
+def find_user_by_email(email: str) -> dict: ...
 
 @pawly.skill(
-    description="Place a checkout order for a SKU (pauses for explicit user approval).",
+    description="Issue a refund for a delivered order.",
     write=True,
     require_approval=True,
-    approval_reason="Confirm SKU, quantity, and total amount with the user.",
+    approval_reason="Confirm order ID and refund amount with the user.",
 )
-def place_order(sku: str, quantity: int = 1) -> dict:
-    return {"status": "order_submitted", "sku": sku, "quantity": quantity}
+def issue_refund(order_id: str, amount: float) -> dict: ...
 
-# Unified registration (zero YAML) — mix Python functions, directories, OpenAPI, MCP, SKILL.md & policies:
+# 2. Register skills & policies once (zero YAML — Python, folders, OpenAPI, MCP, SKILL.md)
 app = pawly.register(
-    skills=[search_products, place_order],   # Or pass "./skills", "./orders_openapi.json", etc.
-    knowledge="./policies",                  # Optional: mount local policy/SOP docs
+    skills=[find_user_by_email, issue_refund],
+    knowledge="./policies",
+    models=["openai/gpt-6-luna", "anthropic/claude-sonnet-4.5", "openai/gpt-6.1-sol"],
 )
-```
 
-#### 3. Plug Into Your Existing Agent & Run
-
-Swap 30+ raw tools for Pawly's **2 takeover tools** (`pawly_run`, `pawly_approve`). Your System Prompt stays **100% untouched (0-byte invasion)** — and you can even downgrade your System-2 LLM to a lightweight model for **8× lower cost**:
-
-```python
-from langgraph.prebuilt import create_react_agent  # Also works with OpenAI Agents SDK, CrewAI, etc.
-
-# ❌ Before: 30+ raw tools stuffed into an expensive model (slow & costly)
-# agent = create_react_agent("openai:gpt-6.1-sol", tools=[search_products, place_order, ...], prompt=YOUR_PROMPT)
-
-# ✅ After: expose only Pawly's 2 takeover tools — keep your prompt untouched
+# 3. Plug ALL registered tools wrapped with Plane 2 Contracts + Plane 3 Guards into your Agent (0-byte prompt delta)
 agent = create_react_agent(
-    model="openai:gpt-6-luna",               # Lightweight System-2 LLM + Pawly (System 1) beats bare Sol
-    tools=app.takeover_callables(),          # Only [pawly_run, pawly_approve] exposed
-    prompt=YOUR_SYSTEM_PROMPT,               # 0 bytes added to your system prompt
+    model="openai:gpt-6-luna",               # Lightweight model + Pawly beats bare Sol (8× cheaper)
+    tools=app.tools(),                       # Every registered tool directly visible with Plane-2/Plane-3 protection
+    prompt=YOUR_SYSTEM_PROMPT,
 )
-
-# Run your Agent normally:
-res = agent.invoke({
-    "messages": [("user", "Find wireless headphones under $350 and place an order")]
-})
-print(res["messages"][-1].content)
+res = agent.invoke({"messages": [("user", "Refund Alice's latest delivered order")]})
 ```
-
-**What happens at runtime:**
-1. Your **Agent (System 2)** receives the user message and calls `pawly_run(task="...")`.
-2. **Pawly (Agent System 1 · Core AWM)** plans in `~20 ms`, executes `search_products` locally (and searches `./policies` if needed), then pauses before `place_order` and returns `status="needs_approval"`.
-3. Your Agent asks the user to confirm (*"Found WH-1000XM5 for $298 — place the order?"*), then calls `pawly_approve(approval_id, approved=True)` to execute locally and log a signed receipt.
-
----
-
-### Other Agent Hosts & Patterns
 
 <details>
-<summary><strong>A. Raw OpenAI / Anthropic / DeepSeek / vLLM Loop (No Framework)</strong></summary>
+<summary><strong>Other Hosts: Raw OpenAI/Anthropic Loop · Cursor/Claude MCP (Zero YAML) · Standalone Test</strong></summary>
 
-```python
-import json, pawly
-from openai import OpenAI
-
-app = pawly.register(skills=[search_products, place_order], knowledge="./policies")
-client = OpenAI()
-
-resp = client.chat.completions.create(
-    model="gpt-6-luna",
-    messages=[{"role": "user", "content": "Find headphones under $350 and place an order"}],
-    tools=app.openai_tools(),  # Or app.anthropic_tools() for Claude
-)
-for tc in resp.choices[0].message.tool_calls or []:
-    out = app.call_takeover_tool(tc.function.name, json.loads(tc.function.arguments))
-    # Append tool result to messages; on status == "needs_approval", ask user & call pawly_approve
-```
-
-</details>
-
-<details>
-<summary><strong>B. Cursor, Claude Code, Codex, OpenClaw &amp; Dify (MCP · Zero Python, Zero YAML)</strong></summary>
-
-Register your local tools/docs once (or skip step 2 to use Pawly's 1-Click Cloud Platform Skills directly):
-
-```bash
-pip install -U pawly && pawly login
-pawly register ./skills --knowledge ./policies   # Optional: register your local tools & docs
-```
-
-Mount **`pawly`** in your MCP host config — **no YAML or `--config` flag needed**:
-
-```json
-{
-  "mcpServers": {
-    "pawly": {
-      "command": "pawly",
-      "args": ["mcp"]
+- **Raw OpenAI / Anthropic / vLLM loop**: use `sess = app.session(user_id="usr_alice")` → `req = sess.prepare()` (Plane 1 Router + Plane 2 Contract Tools) → call your LLM → `verdict = sess.review(resp)` → `sess.run_tools(verdict.tool_calls)` (`~20 ms` Core AWM paths + Plane 3 risk guards).
+- **Cursor / Claude Code / Codex MCP (Zero YAML)**: run `pawly register ./skills --knowledge ./policies` (optional), then print or paste `pawly mcp --print-config`:
+  ```json
+  {
+    "mcpServers": {
+      "pawly": { "command": "pawly", "args": ["mcp"] }
     }
   }
-}
-```
+  ```
+- **AI Coding Assistants (Cursor / Claude Code / Codex / Copilot)**: `pawly` ships PEP 561 inline types (`py.typed`) and a compact machine-readable [`llms.txt`](https://raw.githubusercontent.com/dustin-aploy/pawly/main/llms.txt) spec for accurate 1-shot integration.
+- **Standalone Python test (without a host Agent)**:
+  ```python
+  out = app.run("Refund Alice's latest delivered order", user_id="usr_alice")
+  if out.needs_approval and out.approval:
+      out = app.approve(out.approval.id, approved=True)
+  ```
 
 </details>
 
-<details>
-<summary><strong>C. Guard Existing Tool Functions Without Changing Tool Names (1-Line Wrapper)</strong></summary>
-
-```python
-# Keep your existing tool names intact while enforcing Pawly routing & write approval gates:
-guarded_tools = pawly.wrap_agent_tools([search_products, place_order]).as_callables()
-```
-
-</details>
-
-<details>
-<summary><strong>D. Standalone Test / CLI (Without Starting a Host Agent)</strong></summary>
-
-```python
-# Unified run/approve API across Python functions, OpenAPI HTTP, knowledge docs & bound handlers:
-out = app.run("Find wireless headphones under 350 USD and place an order", user_id="usr_alice")
-if out.needs_approval:
-    out = app.approve(out.approval.id, approved=True, arguments={"sku": "WH-1000XM5", "quantity": 1})
-```
-
-```bash
-# Or test directly from your terminal (run `pawly init` first if you want starter sample files):
-pawly achieve "Find wireless headphones under 350 USD and place an order"
-```
-
-</details>
+> Want to explore complete runnable examples for every integration pattern?
+> ```bash
+> git clone https://github.com/dustin-aploy/pawly.git && cd pawly
+> python3 examples/byom_quickstart.py         # End-to-end app.run() + write approval
+> python3 examples/langgraph_integration.py   # Drop-in app.tools() for LangGraph / OpenAI Agents / CrewAI
+> python3 examples/openai_session_loop.py     # Custom OpenAI / Anthropic / vLLM loop with app.session()
+> ```
 
 ---
 
@@ -202,33 +126,34 @@ Evaluated on the full **τ³-bench** benchmark (**1,500 episodes** across 4 ente
 | **◆ `BYOM Pool + Pawly Router`** | **85.5% #1** | **81.4%** | **98.5% #1** | **88.4% #1** | **52.3%** | **79.4% #1** | **`$22.6` (`-52%` cost)** | **1.43s (`1.9×` faster)** |
 
 - **World #1 across All 4 Domains (`79.4%`) and Core-3 Ops (`88.4%`)** — `+7.4pp` Core-3 and `+8.6pp` All-4 over bare `gpt-6.1-sol` at `26%–52%` lower LLM inference cost, and `+7.8pp` above prior #1 `GPT-5.2`.
-- **Lightweight beats flagship**: single-model `gpt-6-luna + Pawly` (`82.7%`) surpasses bare `gpt-6.1-sol` (`81.0%`) at **`8×` lower LLM cost** and **`2.7×` faster** end-to-end step latency (incl. LLM inference).
-- **Fast, zero-bloat Agent System 1**: Pawly's core **AWM (Action World Model)** plans &amp; routes in **`~20 ms`** (end-to-end step latency above includes System-2 LLM inference + tool execution) using schema-only sync — zero source code or credentials ever leave your machine.
+- **Lightweight beats flagship**: single-model `gpt-6-luna + Pawly` (`82.7%`) surpasses bare `gpt-6.1-sol` (`81.0%`) at **`8×` lower LLM cost** and **`2.7×` faster end-to-end latency** (`1.02s` vs `2.75s`/step incl. external LLM, powered by `~20 ms` Core AWM multi-step execution cutting 5-step workflows from `5.0` to `1.8` LLM trips).
+- **Fast ~20ms Agent System 1**: Pawly's core **AWM (Action World Model)**, BYOM router, and deterministic write guards plan &amp; route in **`~20 ms`** with zero source code upload.
 
 ---
 
 ## Why Pawly
 
-Every production AI agent hits the same four walls. Your LLM is **System 2** (reasoning); **Pawly is Agent System 1**, powered by its core **AWM (Action World Model)**, solving all four without touching your prompts:
+Every production AI agent hits the same four walls. Your model is **System 2** (reasoning &amp; multimodal perception); **Pawly is System 1**, powered by its core **AWM (Action World Model)**, eliminating all four without touching your prompts:
 
 | Production Pain Point | Raw Agent Loop | With Pawly (Agent System 1) |
 | :--- | :--- | :--- |
-| **Context bloat** | 30+ raw tools & long SOPs stuffed into every turn | Host agent holds only **2 tools** (`pawly_run`, `pawly_approve`) — **0-byte prompt invasion** |
-| **Slow multi-step latency** | `find_user` → wait for LLM → `get_order` → wait for LLM (`2.75s`/step) | **Core AWM (`~20 ms`)** executes routine multi-step paths directly — **`2.7×` faster** (`1.02s`/step) |
-| **High LLM bill** | Overpay `gpt-6.1-sol` on simple lookups & routine steps | **Smart BYOM Routing** matches each step to the optimal model tier — cutting LLM cost by **`52%–8×`** |
-| **Risky writes & compliance** | Silent duplicate refunds, unguarded mutations & zero audit trail | Explicit human approval handoffs (`handoff_required`) & signed local JSONL receipts |
+| **Zero-drift tool contracts** | Unstructured tool schemas & long SOP prompts stuffed into every turn | **Plane 2 Static Tool Contracts** wrap every registered tool directly — **0-byte prompt invasion** & **~94.5% KV cache hit** |
+| **Slow multi-step latency** | `find_user` → wait for LLM → `get_order` → wait for LLM (`2.75s`/step incl. LLM) | **Core AWM (`~20 ms`)** executes routine multi-step paths directly — **`2.7×` faster E2E** (`1.02s`/step incl. LLM) |
+| **High LLM bill & cache busts** | Either overpay `gpt-6.1-sol` on simple lookups or thrash KV cache | **Cache-Locked Router** commits at Turn 0 & escalates upward only when complexity spikes (**`52%–8×`** cheaper) |
+| **Risky writes & bad math** | Silent duplicate refunds, parameter drift & wrong totals | **6-Rule Startup Contract**, deterministic write approval gates, dedup & exact-math digests |
 
 ---
 
-## How It Works
+## Architecture
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/dustin-aploy/pawly/main/docs/assets/pawly_github_architecture.png?v=6" alt="Pawly Cloud Agent System 1 Core AWM Architecture and End-to-End Latency Comparison (incl. LLM)" width="100%" />
 </p>
 
-1. **Connect to Pawly Cloud (`pawly login`)**: Run `pawly login` (or set `PAWLY_API_KEY`) to connect the thin SDK / MCP bridge to **Pawly Cloud**, where Pawly's core **AWM** runs.
-2. **Sync schemas only (zero source upload)**: Register your `@pawly.skill` functions, OpenAPI/MCP/Pawprint specs, `SKILL.md` files, and policy folders (`pawly.knowledge("./policies")`) via `pawly.register(...)`. Only lightweight schemas sync to **Pawly Cloud** — your agent's source code and credentials stay in your environment.
-3. **Cloud AWM (`~20 ms`) plans &amp; routes; your agent executes**: At runtime, **Pawly Cloud's core AWM** plans in `~20 ms`, routes across BYOM models, applies user habits, and enforces approval gates — while your agent executes its registered handlers, pauses sensitive writes for explicit approval, and logs `.pawly/receipts.jsonl` audit receipts.
+1. **Core AWM (`~20 ms`) Fast Action Paths**: Introspects your registered tool schemas at startup (`find_user_by_email --(order_id)--> get_order_details`, `kb_search --(doc_id)--> kb_read`) and executes routine downstream steps immediately — slashing step latency `2.7×` and cutting wasted LLM round-trips.
+2. **Cache-Locked BYOM Compute Router**: Tracks per-tier KV-cache watermarks across your model ladder (`basic → standard → advanced`) and applies sticky one-way escalation so prefix caching stays intact.
+3. **6-Rule Startup Skill Contract**: Fails fast at `pawly register` when any tool has a generic name, weak description, opaque `*args/**kwargs`, unguarded sensitive write, or hardcoded credential.
+4. **Deterministic Action Guards**: Enforces explicit human confirmation before financial/external mutations, blocks duplicate writes & 2× loops, and injects exact arithmetic summaries.
 
 ---
 
@@ -236,9 +161,9 @@ Every production AI agent hits the same four walls. Your LLM is **System 2** (re
 
 | Layer | Supported Out of the Box |
 | :--- | :--- |
-| **BYOM Models** | OpenAI · Anthropic Claude · Google Gemini · DeepSeek · Qwen · OpenRouter · Ollama · vLLM · any OpenAI/Anthropic-compatible endpoint |
+| **BYOM Models** *(30+ pre-calibrated)* | OpenAI · Anthropic Claude · Google Gemini · DeepSeek · Qwen · OpenRouter · Ollama · vLLM · any OpenAI/Anthropic-compatible endpoint |
 | **Agent Runtimes & MCP Hosts** | LangGraph · OpenAI Agents SDK · CrewAI · Claude Code · Cursor · Codex · OpenClaw · Dify · Custom Python loops |
-| **Skill & Knowledge Registration** | `@pawly.skill` Python · OpenAPI 3.1 JSON · MCP JSON · `SKILL.md` · Pawprint YAML · Local `.md/.txt/.json/.csv` folders · External RAG connectors |
+| **Skill & Knowledge Specs** | `@pawly.skill` Python · OpenAPI 3.1 JSON · MCP JSON · `SKILL.md` · Pawprint YAML · Local `.md/.txt/.json/.csv` folders · Custom RAG / Vector DBs |
 
 ---
 
@@ -246,25 +171,26 @@ Every production AI agent hits the same four walls. Your LLM is **System 2** (re
 
 | Command | What it does |
 | :--- | :--- |
-| `pawly login` / `pawly whoami` | Connect your workspace to **Pawly Cloud** via 1-click browser auth (zero source upload) |
-| `pawly register ./skills --knowledge ./policies` | Validate &amp; register local skills (`.py`, OpenAPI, MCP, `SKILL.md`, Pawprint) and policy docs — zero YAML required |
-| `pawly mcp` | Launch the MCP JSON-RPC 2.0 stdio bridge (`pawly_run` &amp; `pawly_approve`) for Cursor / Claude Code |
-| `pawly list` / `pawly doctor` | Inspect registered skills &amp; knowledge manifests and check schema &amp; auth health |
-| `pawly route "<goal>"` | Dry-run multi-step planning via Pawly's core AWM without side effects |
-| `pawly achieve "<goal>"` / `pawly resume <run_id>` | Standalone CLI test: run safe local reads, pause sensitive writes for confirmation, and resume on approval |
-| `pawly exec <skill>` | Invoke a single locally registered Python skill under local approval boundaries |
-| `pawly memory` / `pawly receipts` | Manage per-user memories in Pawly Cloud or inspect local JSONL audit receipts |
-| `pawly init` | *(Optional)* Generate starter sample skills, docs &amp; an optional declarative `pawly.yaml` for team CI |
+| `pawly --version` | Print installed `pawly` SDK version |
+| `pawly login` / `pawly logout` | 1-click browser login (or `--api-key`) to connect **Pawly Cloud** with zero source upload |
+| `pawly status` *(alias: `whoami`)* | Check Pawly Cloud authentication, workspace path, and registered skill count |
+| `pawly register ./skills --knowledge ./policies` | Validate &amp; register local skills (`.py`, OpenAPI, MCP, `SKILL.md`, Pawprint) &amp; KB docs — zero YAML required |
+| `pawly list` | List locally registered skills, approval gates, and mounted knowledge documents |
+| `pawly doctor` *(alias: `validate`)* | Verify registered skills against the Pawly Skill Contract (`--strict` for CI) |
+| `pawly run "<task>" --user-id u1` | Execute a multi-step task end-to-end through the unified Pawly Leaderboard Engine |
+| `pawly mcp` | Launch the MCP JSON-RPC 2.0 server exposing all Plane-2/Plane-3 wrapped tools, KB search &amp; approval gate (`--print-config` outputs ready-to-paste client JSON) |
+| `pawly models` | Inspect the 30+ pre-calibrated BYOM model catalog |
+| `pawly memory list\|set\|delete\|clear --user-id u1` | Manage persistent cross-session user preferences in Pawly Cloud |
 
 ---
 
 ## Community & Contributing
 
-Contributions, new skill/knowledge adapters, MCP host examples, and bug reports are warmly welcome!
+Contributions, benchmark reproductions, new skill spec adapters, and bug reports are warmly welcome!
 
 - **Try the Live AWM Explorer**: [developer.aploy.ai/awm](https://developer.aploy.ai/awm)
-- **Explore Examples**: [`examples/quickstart_cloud.py`](https://github.com/dustin-aploy/pawly/blob/main/examples/quickstart_cloud.py) · [`examples/agent_integration.py`](https://github.com/dustin-aploy/pawly/blob/main/examples/agent_integration.py) · [`examples/pawly.yaml`](https://github.com/dustin-aploy/pawly/blob/main/examples/pawly.yaml) · [`examples/specs/`](https://github.com/dustin-aploy/pawly/tree/main/examples/specs)
-- **Found Pawly useful?** Give the repo a **⭐ Star** — it helps more agent builders discover Pawly!
+- **Explore Examples**: [`examples/byom_quickstart.py`](https://github.com/dustin-aploy/pawly/blob/main/examples/byom_quickstart.py) · [`examples/langgraph_integration.py`](https://github.com/dustin-aploy/pawly/blob/main/examples/langgraph_integration.py) · [`examples/openai_session_loop.py`](https://github.com/dustin-aploy/pawly/blob/main/examples/openai_session_loop.py) · [`examples/pawly.yaml`](https://github.com/dustin-aploy/pawly/blob/main/examples/pawly.yaml) · [`examples/specs/`](https://github.com/dustin-aploy/pawly/tree/main/examples/specs)
+- **Found Pawly useful?** Give the repo a **⭐ Star** — it helps more builders discover **Agent System 1**!
 
 <div align="center">
   <a href="https://star-history.com/#dustin-aploy/pawly&Date">

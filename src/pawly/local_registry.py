@@ -13,8 +13,11 @@ Cloud Brain, Local Hands:
 from __future__ import annotations
 
 import ast
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from functools import wraps
 from hashlib import sha256
 import importlib.util
 import inspect
@@ -22,12 +25,14 @@ import json
 from pathlib import Path
 import re
 from time import perf_counter
-from typing import Any, Callable, TypeVar
+import types
+from typing import Any, Callable, Mapping, Sequence, TypeVar, Union, get_args, get_origin
 
 from .cloud_client import CloudAWMClient, PaymentMethodRequiredError, TrialLimitReachedError
 
 F = TypeVar("F", bound=Callable[..., Any])
 
+_TOKEN_RE = re.compile(r"[a-z0-9_]+")
 _WRITE_RE = re.compile(
     r"\b(create|update|modify|cancel|delete|remove|submit|apply|issue|refund|exchange|return|send|book|reserve|pay|checkout|dispute|negotiate|write|post|put|patch|charge|transfer)\b",
     re.IGNORECASE,
@@ -48,6 +53,30 @@ _DOMAIN_HINTS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Data", re.compile(r"\b(sql|database|query|analytics|metric|dashboard|table|csv|report)\b", re.I)),
     ("Operations", re.compile(r"\b(shipment|tracking|inventory|incident|oncall|monitor|ops|sla)\b", re.I)),
 )
+_STOPWORDS = frozenset({
+    "a", "an", "the", "to", "of", "for", "in", "on", "at", "by", "and", "or",
+    "my", "me", "i", "please", "can", "you", "help", "want", "need", "with",
+    "this", "that", "it", "is", "are", "if", "not", "yet", "has", "have",
+})
+_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "find": ("search", "lookup", "list", "get"),
+    "search": ("find", "lookup", "browse", "query"),
+    "lookup": ("search", "find", "get", "fetch"),
+    "buy": ("order", "checkout", "purchase", "cart"),
+    "purchase": ("order", "checkout", "buy"),
+    "checkout": ("order", "pay", "purchase"),
+    "under": ("price", "max_price", "budget"),
+    "cheap": ("price", "discount", "coupon"),
+    "discount": ("coupon", "promo", "price"),
+    "refund": ("return", "cancel", "reimburse"),
+    "invoice": ("billing", "payment", "receipt"),
+    "mail": ("email", "inbox", "reply"),
+    "send": ("email", "notify", "message"),
+}
+
+# Calibrated temperature constants (aligned with Pawly AWM gate calibration)
+_T_GATE = 0.7807
+_T_ACTION = 1.2998
 
 # Process-local in-memory registry populated by `@pawly.skill`
 _DECORATED_SKILLS: dict[str, tuple[Callable[..., Any], dict[str, Any]]] = {}
@@ -176,6 +205,67 @@ def _parse_yaml_scalar(text: str, key: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
+def _annotation_to_json_type(ann: Any) -> str:
+    """Convert a Python runtime type annotation or stringified/AST annotation to a JSON Schema type."""
+    if ann is inspect.Parameter.empty or ann is None:
+        return "string"
+    if isinstance(ann, str):
+        raw = ann.strip()
+        if not raw:
+            return "string"
+        # Strip Optional[...] or `... | None` wrappers first
+        low = raw.lower()
+        if low.startswith("optional[") and low.endswith("]"):
+            return _annotation_to_json_type(raw[9:-1])
+        if "|" in raw:
+            parts = [p.strip() for p in raw.split("|") if p.strip().lower() != "none"]
+            if parts:
+                return _annotation_to_json_type(parts[0])
+        outer = low.split("[", 1)[0].split(".")[-1].strip()
+        if outer in {"list", "tuple", "set", "frozenset", "sequence", "iterable", "collection"}:
+            return "array"
+        if outer in {"dict", "mapping", "mutablemapping"}:
+            return "object"
+        if outer in {"bool", "boolean"}:
+            return "boolean"
+        if outer in {"int", "integer"}:
+            return "integer"
+        if outer in {"float", "number", "decimal"}:
+            return "number"
+        if outer in {"str", "string", "any", "object"}:
+            return "string"
+        return "string"
+
+    origin = get_origin(ann)
+    if origin in (Union, getattr(types, "UnionType", Union)):
+        non_none = [a for a in get_args(ann) if a is not type(None)]
+        return _annotation_to_json_type(non_none[0]) if non_none else "string"
+    if origin in (list, tuple, set, frozenset, Sequence) or ann in (list, tuple, set, frozenset):
+        return "array"
+    if origin in (dict, Mapping) or ann is dict:
+        return "object"
+    if ann is bool:
+        return "boolean"
+    if ann is int:
+        return "integer"
+    if ann is float:
+        return "number"
+    return "string"
+
+
+def _invoke_callable(handler: Callable[..., Any], kwargs: dict[str, Any]) -> Any:
+    """Invoke a sync or async Python handler cleanly from synchronous SDK execution."""
+    result = handler(**kwargs)
+    if not inspect.isawaitable(result):
+        return result
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(result)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, result).result()
+
+
 def skill(
     func: F | None = None,
     *,
@@ -207,24 +297,10 @@ def skill(
         for pname, param in sig.parameters.items():
             if pname in {"self", "cls", "context", "ctx"}:
                 continue
-            ann = param.annotation
-            ptype = "string"
-            if ann in {int}:
-                ptype = "integer"
-            elif ann in {float}:
-                ptype = "number"
-            elif ann in {bool}:
-                ptype = "boolean"
-            elif ann in {list, tuple}:
-                ptype = "array"
-            elif ann in {dict}:
-                ptype = "object"
-            elif isinstance(ann, str) and ann.strip():
-                ptype = ann.strip().lower()
             params.append(
                 LocalSkillParam(
                     name=pname,
-                    type=ptype,
+                    type=_annotation_to_json_type(param.annotation),
                     required=param.default is inspect.Parameter.empty,
                 )
             )
@@ -247,9 +323,19 @@ def skill(
             "handoff_reason": resolved_reason or default_hr,
             "parameters": params,
         }
-        setattr(fn, "__pawly_skill__", meta)
-        _DECORATED_SKILLS[skill_name] = (fn, meta)
-        return fn
+        target_fn: Any = fn
+        try:
+            setattr(target_fn, "__pawly_skill__", meta)
+        except (AttributeError, TypeError):
+            @wraps(fn)
+            def _wrapped(*args: Any, **kwargs: Any) -> Any:
+                return fn(*args, **kwargs)
+
+            _wrapped.__signature__ = sig  # type: ignore[attr-defined]
+            setattr(_wrapped, "__pawly_skill__", meta)
+            target_fn = _wrapped
+        _DECORATED_SKILLS[skill_name] = (target_fn, meta)
+        return target_fn
 
     if func is not None:
         return _decorate(func)
@@ -309,27 +395,33 @@ def _extract_python_skills_ast(path: Path) -> list[LocalSkillRecord]:
         for idx, arg in enumerate(args.args):
             if arg.arg in {"self", "cls", "context", "ctx"}:
                 continue
-            ann_str = ast.unparse(arg.annotation).lower() if arg.annotation is not None else "string"
-            ptype = (
-                "integer" if "int" in ann_str
-                else "number" if "float" in ann_str
-                else "boolean" if "bool" in ann_str
-                else "array" if "list" in ann_str
-                else "object" if "dict" in ann_str
-                else "string"
-            )
+            ann_str = ast.unparse(arg.annotation) if arg.annotation is not None else "str"
+            ptype = _annotation_to_json_type(ann_str)
             params.append(LocalSkillParam(name=arg.arg, type=ptype, required=idx < defaults_offset))
 
-        explicit_handoff = kw.get("requires_handoff") if isinstance(kw.get("requires_handoff"), bool) else None
+        raw_write = kw.get("write")
+        explicit_op = (
+            str(kw["operation"]) if kw.get("operation")
+            else ("write" if raw_write is True else "read" if raw_write is False else None)
+        )
+        explicit_handoff = (
+            kw.get("require_approval") if isinstance(kw.get("require_approval"), bool)
+            else kw.get("requires_handoff") if isinstance(kw.get("requires_handoff"), bool)
+            else None
+        )
         op, risk_level, req_handoff, default_hr = _classify_risk(
             skill_name,
             doc_first,
-            explicit_operation=str(kw["operation"]) if kw.get("operation") else None,
+            explicit_operation=explicit_op,
             explicit_handoff=explicit_handoff,
             explicit_risk=str(kw["risk"]) if kw.get("risk") else None,
         )
         domain = _infer_domain(f"{skill_name} {doc_first}", str(kw["domain"]) if kw.get("domain") else None)
-        hr = str(kw["handoff_reason"]) if kw.get("handoff_reason") else default_hr
+        hr = (
+            str(kw["approval_reason"]) if kw.get("approval_reason")
+            else str(kw["handoff_reason"]) if kw.get("handoff_reason")
+            else default_hr
+        )
         records.append(
             LocalSkillRecord(
                 skill_id=f"local:{skill_name}",
@@ -383,7 +475,18 @@ def _extract_json_skills(path: Path) -> list[LocalSkillRecord]:
                     for p in (op_obj.get("parameters") or [])
                     if isinstance(p, dict) and p.get("name")
                 ]
-                op, risk, handoff, hr = _classify_risk(skill_name, desc, explicit_operation=explicit_op)
+                explicit_handoff = (
+                    op_obj.get("x-pawly-require-approval")
+                    if isinstance(op_obj.get("x-pawly-require-approval"), bool)
+                    else None
+                )
+                op, risk, handoff, default_hr = _classify_risk(
+                    skill_name,
+                    desc,
+                    explicit_operation=explicit_op,
+                    explicit_handoff=explicit_handoff,
+                )
+                hr = str(op_obj.get("x-pawly-approval-reason") or "").strip() or default_hr
                 records.append(
                     LocalSkillRecord(
                         skill_id=f"local:{skill_name}",
@@ -428,7 +531,21 @@ def _extract_json_skills(path: Path) -> list[LocalSkillRecord]:
             )
             for pname, pobj in (props.items() if isinstance(props, dict) else [])
         ]
-        op, risk, handoff, hr = _classify_risk(skill_name, desc)
+        explicit_handoff = (
+            tool.get("require_approval") if isinstance(tool.get("require_approval"), bool)
+            else tool.get("requires_handoff") if isinstance(tool.get("requires_handoff"), bool)
+            else None
+        )
+        op, risk, handoff, default_hr = _classify_risk(
+            skill_name,
+            desc,
+            explicit_handoff=explicit_handoff,
+        )
+        hr = (
+            str(tool.get("approval_reason") or "").strip()
+            or str(tool.get("handoff_reason") or "").strip()
+            or default_hr
+        )
         records.append(
             LocalSkillRecord(
                 skill_id=f"local:{skill_name}",
@@ -589,6 +706,7 @@ class LocalRegistry:
                 requires_handoff=requires_handoff if requires_handoff is not None else prev.get("requires_handoff"),
                 handoff_reason=handoff_reason or prev.get("handoff_reason"),
             )
+            func = decorated
             meta = getattr(decorated, "__pawly_skill__")
         source_file = ""
         try:
@@ -653,18 +771,6 @@ class LocalRegistry:
         if registered:
             self._save()
         return registered
-
-    def register_record(self, rec: LocalSkillRecord) -> LocalSkillRecord:
-        self._records[rec.name] = rec
-        self._save()
-        return rec
-
-    def register_records(self, records: list[LocalSkillRecord]) -> list[LocalSkillRecord]:
-        for rec in records:
-            self._records[rec.name] = rec
-        if records:
-            self._save()
-        return records
 
     def list_skills(self, *, domain: str | None = None) -> list[LocalSkillRecord]:
         items = list(self._records.values())
@@ -851,7 +957,7 @@ class LocalRegistry:
             }
 
         handler = self._load_handler(rec)
-        output = handler(**args)
+        output = _invoke_callable(handler, args)
         receipt = {
             "kind": "local_execution",
             "timestamp": _now_iso(),

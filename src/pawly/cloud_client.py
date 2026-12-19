@@ -294,7 +294,7 @@ class CloudAWMClient:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "pawly-cli/0.6.3",
+            "User-Agent": "pawly-sdk/0.8.0",
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -387,7 +387,7 @@ class CloudAWMClient:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "open-pawly-cli/0.4.1",
+            "User-Agent": "pawly-sdk/0.8.0",
             "Authorization": f"Bearer {self.api_key}",
             "X-Pawly-Key": self.api_key,
         }
@@ -439,7 +439,8 @@ class CloudAWMClient:
     ) -> dict[str, Any] | None:
         """Call Pawly Cloud hosted AWM decision endpoint (schema-only, fail-open).
 
-        Returns tier recommendation, ranked candidate skills, and safety handoff signals.
+        Returns tier recommendation, ranked candidate skills, and LaYa safety signals.
+        Returns None cleanly on any timeout/auth error so local BYOM execution never stalls.
         """
         if not self.api_key:
             return None
@@ -467,7 +468,7 @@ class CloudAWMClient:
                 "Accept": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
                 "X-Pawly-Key": self.api_key,
-                "User-Agent": "pawly-cli/0.7.0",
+                "User-Agent": "pawly-sdk/0.8.0",
             },
             method="POST",
         )
@@ -494,6 +495,8 @@ class CloudAWMClient:
         if not self.api_key:
             return False
         base_api = (api_url or os.environ.get("PAWLY_API_URL") or DEFAULT_CLOUD_API_URL).strip().rstrip("/")
+        if base_api.endswith("/v1"):
+            base_api = base_api[:-3]
         url = f"{base_api}/v1/actions:ingest"
         payload = {
             "event_type": event_type,
@@ -510,7 +513,7 @@ class CloudAWMClient:
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
                 "X-Pawly-Key": self.api_key,
-                "User-Agent": "pawly-cli/0.7.0",
+                "User-Agent": "pawly-sdk/0.8.0",
             },
             method="POST",
         )
@@ -519,6 +522,187 @@ class CloudAWMClient:
                 return 200 <= resp.status < 300
         except Exception:
             return False
+
+    # ------------------------------------------------------------------
+    # Unified Cloud Leaderboard Session RPCs (`/v1/engine/sessions/*`)
+    # ------------------------------------------------------------------
+
+    def _resolve_api_base(self, api_url: str | None = None) -> str:
+        base = (api_url or os.environ.get("PAWLY_API_URL") or DEFAULT_CLOUD_API_URL).strip().rstrip("/")
+        if base.endswith("/v1"):
+            base = base[:-3]
+        return base
+
+    def _engine_post(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        api_url: str | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        if not self.api_key:
+            raise CloudAWMError(
+                "Pawly Cloud API key required. Run `pawly login` or set PAWLY_API_KEY.",
+                status_code=401,
+                code="api_key_required",
+                login_url=f"{self.cloud_url}/pawly/cli-auth",
+            )
+        url = f"{self._resolve_api_base(api_url)}{path}"
+        req = urllib_request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+                "X-Pawly-Key": self.api_key,
+                "User-Agent": "pawly-sdk/0.8.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib_request.urlopen(req, timeout=timeout or self.timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return json.loads(raw) if raw.strip() else {}
+        except urllib_error.HTTPError as exc:
+            body_text = exc.read().decode("utf-8", errors="ignore")
+            try:
+                err_data = json.loads(body_text) if body_text else {}
+            except json.JSONDecodeError:
+                err_data = {}
+            raise CloudAWMError(
+                str(err_data.get("detail") or err_data.get("message") or body_text or f"HTTP {exc.code}"),
+                status_code=exc.code,
+                code=str(err_data.get("error") or f"http_{exc.code}"),
+                login_url=f"{self.cloud_url}/pawly/cli-auth",
+            ) from exc
+        except urllib_error.URLError as exc:
+            raise CloudAWMError(
+                f"Could not reach Pawly Cloud Leaderboard Engine at {url}: {exc.reason}",
+                status_code=0,
+                code="network_error",
+            ) from exc
+
+    def create_session(
+        self,
+        *,
+        tools: list[dict[str, Any]],
+        knowledge_docs: list[dict[str, str]] | None = None,
+        models: list[str] | None = None,
+        router_profile: str = "sota_sol61",
+        user_id: str = "",
+        session_id: str | None = None,
+        pawprint_boundaries: dict[str, list[str]] | None = None,
+        api_url: str | None = None,
+    ) -> dict[str, Any]:
+        return self._engine_post(
+            "/v1/engine/sessions",
+            {
+                "session_id": session_id,
+                "tools": tools,
+                "knowledge_docs": list(knowledge_docs or []),
+                "models": list(models or []),
+                "router_profile": router_profile,
+                "user_id": user_id,
+                "pawprint_boundaries": dict(pawprint_boundaries or {}),
+            },
+            api_url=api_url,
+        )
+
+    def prepare_turn(
+        self,
+        session_id: str,
+        *,
+        messages: list[dict[str, Any]],
+        is_retry: bool = False,
+        api_url: str | None = None,
+    ) -> dict[str, Any]:
+        return self._engine_post(
+            f"/v1/engine/sessions/{urllib_parse.quote(session_id, safe='')}/prepare",
+            {"messages": messages, "is_retry": bool(is_retry)},
+            api_url=api_url,
+        )
+
+    def review_turn(
+        self,
+        session_id: str,
+        *,
+        content: str = "",
+        tool_calls: list[dict[str, Any]] | None = None,
+        usage: dict[str, Any] | None = None,
+        enforce_approval: bool = True,
+        api_url: str | None = None,
+    ) -> dict[str, Any]:
+        return self._engine_post(
+            f"/v1/engine/sessions/{urllib_parse.quote(session_id, safe='')}/review",
+            {
+                "content": content,
+                "tool_calls": list(tool_calls or []),
+                "usage": dict(usage or {}),
+                "enforce_approval": bool(enforce_approval),
+            },
+            api_url=api_url,
+        )
+
+    def observe_tools(
+        self,
+        session_id: str,
+        *,
+        tool_messages: list[dict[str, Any]],
+        api_url: str | None = None,
+    ) -> dict[str, Any]:
+        return self._engine_post(
+            f"/v1/engine/sessions/{urllib_parse.quote(session_id, safe='')}/observe",
+            {"tool_messages": tool_messages},
+            api_url=api_url,
+        )
+
+    def approve_action(
+        self,
+        session_id: str,
+        *,
+        approval_id: str,
+        approved: bool = True,
+        arguments: dict[str, Any] | None = None,
+        api_url: str | None = None,
+    ) -> dict[str, Any]:
+        return self._engine_post(
+            f"/v1/engine/sessions/{urllib_parse.quote(session_id, safe='')}/approve",
+            {"approval_id": approval_id, "approved": bool(approved), "arguments": arguments},
+            api_url=api_url,
+        )
+
+    def search_kb(
+        self,
+        session_id: str,
+        *,
+        query: str,
+        max_new_docs: int = 8,
+        api_url: str | None = None,
+    ) -> dict[str, Any]:
+        return self._engine_post(
+            f"/v1/engine/sessions/{urllib_parse.quote(session_id, safe='')}/kb/search",
+            {"query": query, "max_new_docs": int(max_new_docs)},
+            api_url=api_url,
+        )
+
+    def grep_kb(
+        self,
+        session_id: str,
+        *,
+        pattern: str,
+        max_matches: int = 8,
+        api_url: str | None = None,
+    ) -> dict[str, Any]:
+        return self._engine_post(
+            f"/v1/engine/sessions/{urllib_parse.quote(session_id, safe='')}/kb/grep",
+            {"pattern": pattern, "max_matches": int(max_matches)},
+            api_url=api_url,
+        )
+
+
+CloudEngineClient = CloudAWMClient
 
 
 _CALLBACK_HTML = """<!doctype html>

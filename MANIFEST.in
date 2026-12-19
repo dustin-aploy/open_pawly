@@ -1,0 +1,16 @@
+include LICENSE
+include PYPI_README.md
+include CHANGELOG.md
+include llms.txt
+include pyproject.toml
+include src/pawly/py.typed
+recursive-include tests *.py
+prune docs
+prune examples
+prune scripts
+prune .github
+prune .pawly
+prune dist
+exclude README.md
+exclude VERSION
+global-exclude __pycache__ *.py[cod] .DS_Store
