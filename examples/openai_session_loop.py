@@ -70,7 +70,7 @@ def run_custom_openai_loop(task: str, *, user_id: str = "usr_alice") -> str:
             tools=req.tools,
         )
 
-        # Plane 3A + 3B: pre-call hygiene, duplicate-write / payment / RFN-LaYa guards & write approval gate
+        # Plane 3A + 3B: pre-call hygiene, duplicate-write / payment / safety guards & write approval gate
         verdict = sess.review(resp)
         if verdict.should_retry:
             continue

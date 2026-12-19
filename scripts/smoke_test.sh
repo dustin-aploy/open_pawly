@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
-export PYTHONPATH="${ROOT_DIR}/src:${ROOT_DIR}/../pawly_cloud/src:${ROOT_DIR}/../pawprint/src:${PYTHONPATH:-}"
+export PYTHONPATH="${ROOT_DIR}/src:${PYTHONPATH:-}"
 
 echo "[pawly] 1/4 Validating examples/pawly.yaml..."
 python3 -m pawly register --config examples/pawly.yaml --json

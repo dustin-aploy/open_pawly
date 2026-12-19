@@ -21,7 +21,6 @@ import inspect
 import json
 import os
 from pathlib import Path
-import random
 from typing import Any, Callable, Mapping, Sequence
 import urllib.error
 import urllib.request
@@ -367,40 +366,18 @@ class Model:
 
 
 class ModelTelemetry:
-    """Layer 3: Local online self-calibration & Contextual Thompson Sampling Bandit.
+    """Lightweight local per-model latency, error, and prompt-cache hit telemetry (stays local)."""
 
-    Tracks two things locally in `.pawly/model_telemetry.json` (zero upload):
-      1. Per-model call telemetry: calls, error_rate, ema_latency_ms, cache_hit_ratio.
-      2. Per-(complexity_level, model_id) Bayesian Beta-Bernoulli bandit posteriors
-         (`alpha`, `beta`, with discount factor `0.98`) updated automatically from:
-           - Built-in pre-calibrated catalog priors, AND
-           - Zero-label production episode outcomes (schema errors, guard blocks,
-             completion status, latency, and cost).
-
-    Enables ANY brand-new or private model to self-calibrate without brittle hardcoded
-    per-model probability tables.
-    """
-
-    def __init__(self, path: str | Path | None = None, *, discount: float = 0.98) -> None:
+    def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path) if path is not None else None
-        self.discount = float(discount)
         self._stats: dict[str, dict[str, float]] = {}
-        # bandit[level][model_id] = {"alpha": float, "beta": float, "episodes": int, "ema_cost_usd": float}
-        self._bandit: dict[str, dict[str, dict[str, float]]] = {}
-        # Hierarchical per-user bandit posteriors & habit acceptance telemetry (stays local!)
-        self._user_bandit: dict[str, dict[str, dict[str, dict[str, float]]]] = {}
-        self._user_habits: dict[str, dict[str, dict[str, float]]] = {}
         if self.path is not None and self.path.exists():
             try:
                 loaded = json.loads(self.path.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict):
-                    if "models" in loaded and isinstance(loaded["models"], dict):
-                        self._stats = loaded["models"]
-                        self._bandit = loaded.get("bandit") or {}
-                        self._user_bandit = loaded.get("user_bandit") or {}
-                        self._user_habits = loaded.get("user_habits") or {}
-                    else:
-                        self._stats = loaded
+                    raw_models = loaded.get("models") if isinstance(loaded.get("models"), dict) else loaded
+                    if isinstance(raw_models, dict):
+                        self._stats = raw_models
             except Exception:
                 pass
 
@@ -409,18 +386,7 @@ class ModelTelemetry:
             return
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(
-                json.dumps(
-                    {
-                        "models": self._stats,
-                        "bandit": self._bandit,
-                        "user_bandit": self._user_bandit,
-                        "user_habits": self._user_habits,
-                    },
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
+            self.path.write_text(json.dumps({"models": self._stats}, indent=2), encoding="utf-8")
         except Exception:
             pass
 
@@ -446,167 +412,6 @@ class ModelTelemetry:
         rec["cached_tokens"] += max(0, cached_tokens)
         self._persist()
 
-    def record_episode_outcome(
-        self,
-        level: str,
-        model_id: str,
-        *,
-        success_score: float,
-        weight: float = 1.0,
-        cost_usd: float = 0.0,
-        user_id: str | None = None,
-    ) -> None:
-        """Update discounted Beta posterior for `(complexity_level, model_id)` globally
-        and (when `user_id` is supplied) in the user's local hierarchical posterior.
-        """
-        lvl = str(level).upper()
-        s = min(1.0, max(0.0, float(success_score)))
-        w = max(0.1, float(weight))
-
-        def _update_arm(bucket: dict[str, dict[str, float]], eff_w: float) -> None:
-            arm = bucket.setdefault(model_id, {"alpha": 2.0, "beta": 1.0, "episodes": 0.0, "ema_cost_usd": 0.0})
-            arm["alpha"] = round(max(1.0, arm["alpha"] * self.discount) + eff_w * s, 4)
-            arm["beta"] = round(max(0.5, arm["beta"] * self.discount) + eff_w * (1.0 - s), 4)
-            ep_n = arm["episodes"]
-            ema_a = 0.25 if ep_n > 0 else 1.0
-            arm["episodes"] = ep_n + 1.0
-            arm["ema_cost_usd"] = round((1.0 - ema_a) * arm["ema_cost_usd"] + ema_a * max(0.0, cost_usd), 6)
-
-        uid = str(user_id or "").strip()
-        if uid:
-            _update_arm(self._user_bandit.setdefault(uid, {}).setdefault(lvl, {}), w)
-            # Only bootstrap the shared global prior during cold start (<3 global observations);
-            # once calibrated, keep per-user posteriors isolated so one user's habits never pollute another user.
-            g_bucket = self._bandit.setdefault(lvl, {})
-            if int((g_bucket.get(model_id) or {}).get("episodes", 0)) < 3:
-                _update_arm(g_bucket, max(0.25, w * 0.5))
-        else:
-            _update_arm(self._bandit.setdefault(lvl, {}), w)
-        self._persist()
-
-    def record_user_habit_feedback(
-        self,
-        user_id: str | None,
-        *,
-        skill_name: str,
-        accepted: bool,
-        weight: float = 1.0,
-    ) -> None:
-        """Track per-user discounted approval/skill acceptance habits locally."""
-        uid = str(user_id or "").strip()
-        sk = str(skill_name or "").strip()
-        if not uid or not sk:
-            return
-        w = max(0.1, float(weight))
-        bucket = self._user_habits.setdefault(uid, {})
-        arm = bucket.setdefault(sk, {"alpha": 1.5, "beta": 1.5, "events": 0.0})
-        arm["alpha"] = round(max(0.5, arm["alpha"] * 0.92) + (w if accepted else 0.0), 4)
-        arm["beta"] = round(max(0.5, arm["beta"] * 0.92) + (0.0 if accepted else w), 4)
-        arm["events"] = arm["events"] + 1.0
-        self._persist()
-
-    def user_skill_habit(self, user_id: str | None, skill_name: str) -> dict[str, float]:
-        uid = str(user_id or "").strip()
-        arm = (self._user_habits.get(uid) or {}).get(str(skill_name or "").strip())
-        if not arm:
-            return {"mean": 0.5, "events": 0}
-        a = float(arm.get("alpha", 1.5))
-        b = float(arm.get("beta", 1.5))
-        return {"mean": round(a / max(1e-6, a + b), 4), "events": int(arm.get("events", 0))}
-
-    def bandit_posterior(self, level: str, model_id: str, *, user_id: str | None = None) -> dict[str, float]:
-        lvl = str(level).upper()
-        g_arm = (self._bandit.get(lvl) or {}).get(model_id)
-        if not g_arm:
-            g_a, g_b, g_ep, g_cost = 2.0, 1.0, 0, 0.0
-        else:
-            g_a = float(g_arm.get("alpha", 2.0))
-            g_b = float(g_arm.get("beta", 1.0))
-            g_ep = int(g_arm.get("episodes", 0))
-            g_cost = float(g_arm.get("ema_cost_usd", 0.0))
-        g_mean = g_a / max(1e-6, g_a + g_b)
-
-        uid = str(user_id or "").strip()
-        u_arm = ((self._user_bandit.get(uid) or {}).get(lvl) or {}).get(model_id) if uid else None
-        if not u_arm:
-            return {
-                "alpha": g_a,
-                "beta": g_b,
-                "mean": round(g_mean, 4),
-                "episodes": g_ep,
-                "ema_cost_usd": g_cost,
-            }
-        u_a = float(u_arm.get("alpha", 2.0))
-        u_b = float(u_arm.get("beta", 1.0))
-        u_ep = int(u_arm.get("episodes", 0))
-        u_mean = u_a / max(1e-6, u_a + u_b)
-        # Hierarchical shrinkage: blends smoothly from global prior to user posterior as user episodes grow
-        u_blend = min(0.85, u_ep / 4.0)
-        blended_mean = (1.0 - u_blend) * g_mean + u_blend * u_mean
-        return {
-            "alpha": u_a,
-            "beta": u_b,
-            "mean": round(blended_mean, 4),
-            "episodes": max(g_ep, u_ep),
-            "user_episodes": u_ep,
-            "ema_cost_usd": float(u_arm.get("ema_cost_usd", g_cost)),
-        }
-
-    def select_calibrated_index(
-        self,
-        level: str,
-        candidate_models: Sequence[str],
-        *,
-        default_index: int,
-        explore_rate: float = 0.05,
-        min_observations: int = 3,
-        rng: random.Random | None = None,
-        user_id: str | None = None,
-    ) -> tuple[int, str]:
-        """Turn-0 KV-cache-safe contextual bandit selection for `(complexity_level, candidates)`.
-
-        - Day 0 (insufficient observations): strictly returns `default_index` (monotonic L0/L1/L2 rank).
-        - Day 1+ (after real episode observations): promotes a cheaper candidate ONLY when
-          its calibrated posterior matches the top candidate within 3% (saving cost safely), OR
-          escalates past an underperforming default candidate if a higher tier clearly beats it (>8%).
-        - Hierarchical per-user adaptation: when `user_id` is supplied, blends global calibration with
-          user-specific discounted posteriors so end-user habits improve routing automatically.
-        """
-        n = len(candidate_models)
-        if n <= 1:
-            return 0, "single_model"
-        idx0 = max(0, min(n - 1, default_index))
-        lvl = str(level).upper()
-        posts = [self.bandit_posterior(lvl, m, user_id=user_id) for m in candidate_models]
-        observed = [i for i, p in enumerate(posts) if p["episodes"] >= min_observations]
-
-        # Day 0 (zero calibrated observations): strictly obey monotonic L0/L1/L2 default rank
-        if not observed:
-            return idx0, f"monotonic_cold_start({lvl})"
-
-        # Bounded Turn-0 exploration ONLY after at least one tier has been calibrated
-        r = rng or random
-        if explore_rate > 0.0 and len(observed) < n and r.random() < explore_rate:
-            unobs = [i for i in range(n) if i not in observed]
-            if unobs:
-                pick = unobs[0]
-                return pick, f"bandit_turn0_explore({lvl})"
-
-        if len(observed) < 2:
-            return idx0, f"monotonic_cold_start({lvl})"
-
-        # Identify best observed posterior mean
-        best_i = max(observed, key=lambda i: (posts[i]["mean"], -i))
-        best_mean = posts[best_i]["mean"]
-
-        # Safe cost-saving promotion: pick the cheapest observed model within 0.03 of best_mean
-        for i in sorted(observed):
-            if posts[i]["mean"] >= best_mean - 0.03:
-                reason = f"bandit_calibrated({lvl}:mean={posts[i]['mean']:.2f})"
-                return i, reason
-
-        return best_i, f"bandit_best({lvl}:mean={best_mean:.2f})"
-
     def snapshot(self) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
         for mid, rec in self._stats.items():
@@ -619,12 +424,6 @@ class ModelTelemetry:
                 "cache_hit_ratio": round(rec["cached_tokens"] / pt, 4) if pt > 0 else 0.0,
             }
         return out
-
-    def bandit_snapshot(self) -> dict[str, dict[str, dict[str, float]]]:
-        return {
-            lvl: {mid: self.bandit_posterior(lvl, mid) for mid in arms}
-            for lvl, arms in self._bandit.items()
-        }
 
 
 def parse_model_spec(spec: str | Model | ModelTier | Mapping[str, Any]) -> Model:

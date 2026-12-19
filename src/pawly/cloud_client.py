@@ -294,7 +294,7 @@ class CloudAWMClient:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "pawly-sdk/0.8.0",
+            "User-Agent": "pawly-sdk/0.8.1",
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -387,7 +387,7 @@ class CloudAWMClient:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "pawly-sdk/0.8.0",
+            "User-Agent": "pawly-sdk/0.8.1",
             "Authorization": f"Bearer {self.api_key}",
             "X-Pawly-Key": self.api_key,
         }
@@ -439,7 +439,7 @@ class CloudAWMClient:
     ) -> dict[str, Any] | None:
         """Call Pawly Cloud hosted AWM decision endpoint (schema-only, fail-open).
 
-        Returns tier recommendation, ranked candidate skills, and LaYa safety signals.
+        Returns tier recommendation, ranked candidate skills, and safety guard signals.
         Returns None cleanly on any timeout/auth error so local BYOM execution never stalls.
         """
         if not self.api_key:
@@ -468,7 +468,7 @@ class CloudAWMClient:
                 "Accept": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
                 "X-Pawly-Key": self.api_key,
-                "User-Agent": "pawly-sdk/0.8.0",
+                "User-Agent": "pawly-sdk/0.8.1",
             },
             method="POST",
         )
@@ -513,7 +513,7 @@ class CloudAWMClient:
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
                 "X-Pawly-Key": self.api_key,
-                "User-Agent": "pawly-sdk/0.8.0",
+                "User-Agent": "pawly-sdk/0.8.1",
             },
             method="POST",
         )
@@ -557,7 +557,7 @@ class CloudAWMClient:
                 "Accept": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
                 "X-Pawly-Key": self.api_key,
-                "User-Agent": "pawly-sdk/0.8.0",
+                "User-Agent": "pawly-sdk/0.8.1",
             },
             method="POST",
         )
@@ -590,7 +590,7 @@ class CloudAWMClient:
         tools: list[dict[str, Any]],
         knowledge_docs: list[dict[str, str]] | None = None,
         models: list[str] | None = None,
-        router_profile: str = "sota_sol61",
+        router_profile: str = "auto",
         user_id: str = "",
         session_id: str | None = None,
         pawprint_boundaries: dict[str, list[str]] | None = None,

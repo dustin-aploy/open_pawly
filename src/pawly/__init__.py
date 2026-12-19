@@ -1,4 +1,4 @@
-"""Pawly — Agent System 1 Python SDK, CLI & MCP Client (v0.8.0, zero dependencies).
+"""Pawly — Agent System 1 Python SDK, CLI & MCP Client (v0.8.1, zero dependencies).
 
 Quickstart:
     import pawly
@@ -34,7 +34,7 @@ from typing import Any
 try:
     __version__ = _pkg_version("pawly")
 except PackageNotFoundError:  # pragma: no cover - source checkout fallback
-    __version__ = "0.8.0"
+    __version__ = "0.8.1"
 
 from .app import (
     PawlyApp,

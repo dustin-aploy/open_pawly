@@ -2,6 +2,13 @@
 
 All notable changes to `pawly` are documented in this file.
 
+## [0.8.1] - 2026-12-19
+
+### Hygiene & Hardening
+- Removed unused legacy local telemetry/calibration code from the public thin SDK so routing and guard intelligence remain strictly server-side in Pawly Cloud.
+- Normalized default `router_profile` to `"auto"` and `ReviewVerdict.guard_event` to clean public naming.
+- Kept only standalone zero-dependency tests in the public package and sdist.
+
 ## [0.8.0] - 2026-12-19
 
 ### Highlights

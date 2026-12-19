@@ -74,10 +74,6 @@ _SYNONYMS: dict[str, tuple[str, ...]] = {
     "send": ("email", "notify", "message"),
 }
 
-# Calibrated temperature constants (aligned with Pawly AWM gate calibration)
-_T_GATE = 0.7807
-_T_ACTION = 1.2998
-
 # Process-local in-memory registry populated by `@pawly.skill`
 _DECORATED_SKILLS: dict[str, tuple[Callable[..., Any], dict[str, Any]]] = {}
 

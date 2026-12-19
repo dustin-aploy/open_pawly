@@ -26,7 +26,7 @@ class _MockCloudClient:
         tools: list[dict[str, Any]],
         knowledge_docs: list[dict[str, Any]] | None = None,
         models: list[str] | None = None,
-        router_profile: str = "sota_sol61",
+        router_profile: str = "auto",
         user_id: str = "",
         session_id: str | None = None,
         pawprint_boundaries: dict[str, list[str]] | None = None,

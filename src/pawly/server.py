@@ -75,7 +75,7 @@ def handle_mcp_request(
                 {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "pawly-mcp", "version": "0.8.0"},
+                    "serverInfo": {"name": "pawly-mcp", "version": "0.8.1"},
                 }
             )
         if method == "ping":

@@ -1,4 +1,4 @@
-# Pawly v0.8.0 — AI Coding Reference (`llms.txt`)
+# Pawly v0.8.1 — AI Coding Reference (`llms.txt`)
 
 > Official Python SDK, CLI, and MCP server for Pawly (Agent System 1 powered by Core AWM).
 > Zero external dependencies · Python 3.10+ · Cloud Brain, Local Hands (handler code and credentials never leave the user's machine).
@@ -8,7 +8,7 @@
 ```bash
 pip install -U pawly
 pawly login                           # 1-click browser login (or: pawly login --api-key <key>)
-pawly --version                       # pawly 0.8.0
+pawly --version                       # pawly 0.8.1
 pawly status                          # check auth, workspace, registered skills
 ```
 

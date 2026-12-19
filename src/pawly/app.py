@@ -1,11 +1,11 @@
-"""Unified Thin Open-Source Pawly SDK (`pawly` v0.8.0 — Cloud Brain, Local Hands).
+"""Unified Thin Open-Source Pawly SDK (`pawly` v0.8.1 — Cloud Brain, Local Hands).
 
-ONE canonical developer interface achieving exact τ³-bench World #1 parity:
+ONE canonical developer interface backed by Pawly Cloud's unified 3-Plane Engine:
   - The developer's LLM ALWAYS sees ALL registered tools wrapped by Pawly Cloud's
     Plane 2 Static Tool Contract Proxy (0-byte system-prompt invasion, ~94.5% KV cache hit).
-  - Pawly Cloud runs the unified Leaderboard Engine (Plane 1 Lagrangian KV-Watermark Compute
-    Router, Plane 2 Static Contract Proxy, Plane 3 Pre-Call Hygiene, Pre-Write/Payment/RFN-LaYa
-    Guards, 0-LLM Instant Read Chaining, Exact Arithmetic/Rate Digests & Hybrid RRF KB).
+  - Pawly Cloud runs the unified Engine (Plane 1 Cache-Locked BYOM Compute Router,
+    Plane 2 Static Contract Proxy, Plane 3 Pre-Call Hygiene, Pre-Write, Payment & Safety
+    Guards, 0-LLM Instant Read Chaining, Exact Arithmetic/Rate Digests & Hybrid Cloud KB).
   - Local Python handlers, credentials, and BYOM LLM calls NEVER leave the developer's machine.
 
 Quickstart:
@@ -162,7 +162,7 @@ class ReviewVerdict:
     reply: str = ""
     tool_calls: list[ToolCallItem] = field(default_factory=list)
     approval: PendingApproval | None = None
-    laya_event: dict[str, Any] | None = None
+    guard_event: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -342,7 +342,7 @@ def _execute_openapi_http(rec: LocalSkillRecord, provided_args: dict[str, Any], 
             final_path = final_path.replace("{" + pname + "}", urllib_parse.quote(str(args.pop(pname)), safe=""))
     url = f"{base_url}{final_path}"
     body_bytes = None
-    headers = {"Accept": "application/json", "User-Agent": "pawly-sdk/0.8.0"}
+    headers = {"Accept": "application/json", "User-Agent": "pawly-sdk/0.8.1"}
     if matched_method in {"GET", "DELETE", "HEAD"}:
         if args:
             url = f"{url}?{urllib_parse.urlencode({k: str(v) for k, v in args.items()})}"
@@ -453,7 +453,7 @@ class PawlySession:
         )
 
     def review(self, response: Any, *, enforce_approval: bool = True) -> ReviewVerdict:
-        """Plane 3A + 3B: Validate LLM output via Pawly Cloud (hygiene, guards, RFN-LaYa, approval, Lyapunov)."""
+        """Plane 3A + 3B: Validate LLM output via Pawly Cloud (pre-call hygiene, safety guards, write approval)."""
         content, tool_calls, usage = _extract_llm_response_parts(response)
         resp = self.app._cloud_client().review_turn(
             self.session_id,
@@ -494,7 +494,7 @@ class PawlySession:
                 should_retry=True,
                 guard_hint=hint,
                 reply=content,
-                laya_event=resp.get("laya_event"),
+                guard_event=resp.get("guard_event"),
             )
         if verdict == "final":
             self.messages.append({"role": "assistant", "content": content})
@@ -536,7 +536,7 @@ class PawlySession:
             verdict="execute",
             reply=content,
             tool_calls=parsed_calls,
-            laya_event=resp.get("laya_event"),
+            guard_event=resp.get("guard_event"),
         )
 
     def _exec_one_local(self, tc: ToolCallItem, *, approved: bool = False) -> str:
@@ -798,7 +798,7 @@ def _load_pawprint_boundaries(path: str | Path) -> dict[str, list[str]]:
 
 
 class PawlyApp:
-    """Unified Thin Pawly SDK Client powered by Pawly Cloud Leaderboard Engine (`sota_sol61`)."""
+    """Unified Thin Pawly SDK Client powered by Pawly Cloud Engine."""
 
     def __init__(
         self,
@@ -809,7 +809,7 @@ class PawlyApp:
         handlers: Mapping[str, Callable[..., Any]] | None = None,
         models: str | Model | Sequence[str | Model | Mapping[str, Any]] | None = None,
         pawprint: str | Path | None = None,
-        router_profile: str = "sota_sol61",
+        router_profile: str = "auto",
         instructions: str = "",
         llm: Callable[[PreparedRequest], Any] | None = None,
         workspace: str | Path = ".pawly",
@@ -1319,7 +1319,7 @@ def register(
     handlers: Mapping[str, Callable[..., Any]] | None = None,
     models: str | Model | Sequence[str | Model | Mapping[str, Any]] | None = None,
     pawprint: str | Path | None = None,
-    router_profile: str = "sota_sol61",
+    router_profile: str = "auto",
     instructions: str = "",
     llm: Callable[[PreparedRequest], Any] | None = None,
     workspace: str | Path = ".pawly",
