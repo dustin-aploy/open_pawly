@@ -1,6 +1,6 @@
 # [OSS Examples] Pawly SDK & CLI Examples
 
-All examples target the unified **Pawly v0.8.0** Leaderboard 3-Plane Engine (*Cloud Brain, Local Hands* — zero source code upload, 0-byte system-prompt invasion):
+All examples target the unified **Pawly v0.8.1** 3-Plane Engine (*Cloud AWM · Zero Source Upload*, 0-byte system-prompt invasion):
 
 - [`byom_quickstart.py`](byom_quickstart.py) — End-to-end `pawly.register(...)` → `app.run(...)` → `app.approve(...)` with local `@pawly.skill` handlers, mounted policy knowledge base, and BYOM model pool.
 - [`langgraph_integration.py`](langgraph_integration.py) — Drop-in `app.tools()` integration for LangGraph, OpenAI Agents SDK, and CrewAI (exposes every registered tool with Plane-2 Static Contracts and Plane-3 Guards).

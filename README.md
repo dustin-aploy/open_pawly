@@ -6,7 +6,7 @@
 
 <p>
   <strong>Agent System 1 — powered by its core ~20ms Action World Model (AWM).</strong><br />
-  Make lightweight models beat bare <code>gpt-6.1-sol</code> at <strong>8× lower LLM cost</strong> and <strong>2.7× faster latency</strong> — with <strong>0-byte prompt invasion</strong> and <strong>zero dependencies</strong>.
+  Make lightweight models beat bare <code>gpt-6.1-sol</code> at <strong>8× lower model API spend</strong> and <strong>2.7× faster latency</strong> — with <strong>0-byte prompt invasion</strong> and <strong>zero dependencies</strong>.
 </p>
 
 <p>
@@ -29,7 +29,7 @@
 
 <br />
 
-<img src="https://raw.githubusercontent.com/dustin-aploy/pawly/main/docs/assets/pawly_github_hero.png?v=5" alt="Pawly — Agent System 1 powered by Core AWM" width="100%" />
+<img src="https://raw.githubusercontent.com/dustin-aploy/pawly/main/docs/assets/pawly_github_hero.png?v=6" alt="Pawly — Agent System 1 powered by Core AWM" width="100%" />
 
 </div>
 
@@ -42,7 +42,7 @@ Zero external dependencies · Pure Python 3.10+ · **Zero YAML required** · Bri
 ### Recommended Path — Add Agent System 1 to Your Python Agent (3 Steps)
 
 ```bash
-# 1. Install & sign in (500 free Task Runs/mo, no card required)
+# 1. Install & sign in (50,000 free Action Credits/mo, no card required)
 pip install -U pawly && pawly login
 ```
 
@@ -70,7 +70,7 @@ app = pawly.register(
 
 # 3. Plug ALL registered tools wrapped with Plane 2 Contracts + Plane 3 Guards into your Agent (0-byte prompt delta)
 agent = create_react_agent(
-    model="openai:gpt-6-luna",               # Lightweight model + Pawly beats bare Sol (8× cheaper)
+    model="openai:gpt-6-luna",               # Lightweight model + Pawly beats bare Sol (8× lower LLM API spend)
     tools=app.tools(),                       # Every registered tool directly visible with Plane-2/Plane-3 protection
     prompt=YOUR_SYSTEM_PROMPT,
 )
@@ -122,11 +122,11 @@ Evaluated on the full **τ³-bench** benchmark (**1,500 episodes** across 4 ente
 | Bare `gpt-6-luna` | 78.0% | 78.1% | 61.4% | 72.5% | 20.6% | 59.5% | `$5.6` | 1.57s |
 | Bare `gpt-6.1-terra` | 82.0% | 74.6% | 84.2% | 80.3% | 28.9% | 67.4% | `$18.9` | 1.98s |
 | Bare `gpt-6.1-sol` | 78.0% | 71.1% | 93.9% | 81.0% | 40.2% | 70.8% | `$47.1` | 2.75s |
-| **★ `gpt-6-luna + Pawly`** | 78.0% | 78.9% | 91.2% | **82.7%** *(+10.2pp)* | 29.9% | **69.5%** *(+10.0pp)* | **`$5.9` (`8×` cheaper)** | **`1.02s` (`2.7×` faster)** |
-| **◆ `BYOM Pool + Pawly Router`** | **85.5% #1** | **81.4%** | **98.5% #1** | **88.4% #1** | **52.3%** | **79.4% #1** | **`$22.6` (`-52%` cost)** | **1.43s (`1.9×` faster)** |
+| **★ `gpt-6-luna + Pawly`** | 78.0% | 78.9% | 91.2% | **82.7%** *(+10.2pp)* | 29.9% | **69.5%** *(+10.0pp)* | **`$5.9` (`8×` lower LLM API)** | **`1.02s` (`2.7×` faster)** |
+| **◆ `BYOM Pool + Pawly Router`** | **85.5% #1** | **81.4%** | **98.5% #1** | **88.4% #1** | **52.3%** | **79.4% #1** | **`$22.6` (`-52%` LLM API)** | **1.43s (`1.9×` faster)** |
 
-- **World #1 across All 4 Domains (`79.4%`) and Core-3 Ops (`88.4%`)** — `+7.4pp` Core-3 and `+8.6pp` All-4 over bare `gpt-6.1-sol` at `26%–52%` lower LLM inference cost, and `+7.8pp` above prior #1 `GPT-5.2`.
-- **Lightweight beats flagship**: single-model `gpt-6-luna + Pawly` (`82.7%`) surpasses bare `gpt-6.1-sol` (`81.0%`) at **`8×` lower LLM cost** and **`2.7×` faster end-to-end latency** (`1.02s` vs `2.75s`/step incl. external LLM, powered by `~20 ms` Core AWM multi-step execution cutting 5-step workflows from `5.0` to `1.8` LLM trips).
+- **World #1 across All 4 Domains (`79.4%`) and Core-3 Ops (`88.4%`)** — `+7.4pp` Core-3 and `+8.6pp` All-4 over bare `gpt-6.1-sol` at `26%–52%` lower model API spend, and `+7.8pp` above prior #1 `GPT-5.2`.
+- **Lightweight beats flagship**: single-model `gpt-6-luna + Pawly` (`82.7%`) surpasses bare `gpt-6.1-sol` (`81.0%`) at **`8×` lower model API spend** and **`2.7×` faster end-to-end latency** (`1.02s` vs `2.75s`/step incl. external LLM, powered by `~20 ms` Core AWM multi-step execution cutting 5-step workflows from `5.0` to `1.8` LLM trips).
 - **Fast ~20ms Agent System 1**: Pawly's core **AWM (Action World Model)**, BYOM router, and deterministic write guards plan &amp; route in **`~20 ms`** with zero source code upload.
 
 ---
@@ -139,7 +139,7 @@ Every production AI agent hits the same four walls. Your model is **System 2** (
 | :--- | :--- | :--- |
 | **Zero-drift tool contracts** | Unstructured tool schemas & long SOP prompts stuffed into every turn | **Plane 2 Static Tool Contracts** wrap every registered tool directly — **0-byte prompt invasion** & **~94.5% KV cache hit** |
 | **Slow multi-step latency** | `find_user` → wait for LLM → `get_order` → wait for LLM (`2.75s`/step incl. LLM) | **Core AWM (`~20 ms`)** executes routine multi-step paths directly — **`2.7×` faster E2E** (`1.02s`/step incl. LLM) |
-| **High LLM bill & cache busts** | Either overpay `gpt-6.1-sol` on simple lookups or thrash KV cache | **Cache-Locked Router** commits at Turn 0 & escalates upward only when complexity spikes (**`52%–8×`** cheaper) |
+| **High LLM bill & cache busts** | Either overpay `gpt-6.1-sol` on simple lookups or thrash KV cache | **Cache-Locked Router** commits at Turn 0 & escalates upward only when complexity spikes (**`52%–87%`** lower model API spend) |
 | **Risky writes & bad math** | Silent duplicate refunds, parameter drift & wrong totals | **6-Rule Startup Contract**, deterministic write approval gates, dedup & exact-math digests |
 
 ---
@@ -147,7 +147,7 @@ Every production AI agent hits the same four walls. Your model is **System 2** (
 ## Architecture
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/dustin-aploy/pawly/main/docs/assets/pawly_github_architecture.png?v=6" alt="Pawly Cloud Agent System 1 Core AWM Architecture and End-to-End Latency Comparison (incl. LLM)" width="100%" />
+  <img src="https://raw.githubusercontent.com/dustin-aploy/pawly/main/docs/assets/pawly_github_architecture.png?v=7" alt="Pawly Cloud Agent System 1 Core AWM Architecture and End-to-End Latency Comparison (incl. LLM)" width="100%" />
 </p>
 
 1. **Core AWM (`~20 ms`) Fast Action Paths**: Introspects your registered tool schemas at startup (`find_user_by_email --(order_id)--> get_order_details`, `kb_search --(doc_id)--> kb_read`) and executes routine downstream steps immediately — slashing step latency `2.7×` and cutting wasted LLM round-trips.

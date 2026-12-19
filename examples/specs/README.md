@@ -1,6 +1,6 @@
 # [OSS Examples] Multi-Spec Skill Examples & Pawly Skill Contract
 
-Pawly connects local skills in **any** standard specification format to the unified **Pawly Cloud Leaderboard Engine** (*Cloud Brain, Local Hands*):
+Pawly connects your agent's skills in **any** standard specification format to **Pawly Cloud (Core AWM)** (*Cloud AWM · Zero Source Upload*):
 
 - Keep all handler code, private prompts, and production credentials **100% local**.
 - Register skills written in **any** of the 5 formats below into `.pawly/registry.json` with `pawly register`.

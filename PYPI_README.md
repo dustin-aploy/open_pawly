@@ -3,7 +3,7 @@
 Official Python SDK, CLI, and MCP server for **Pawly** — Agent System 1 powered by its ~20ms Action World Model (AWM).
 
 - **Zero external dependencies** · Pure Python 3.10+ · Typed (`py.typed`)
-- **Cloud Brain, Local Hands**: only lightweight tool schemas and session turns are sent to Pawly Cloud; your handler source code, local data, and BYOM LLM keys stay in your environment.
+- **Cloud AWM · Zero Source Upload**: only lightweight tool schemas and session turns are sent to Pawly Cloud; your agent's handler source code, local data, and BYOM LLM keys stay in your environment.
 - **Direct full-tool visibility**: wraps every registered tool with Plane-2 Static Tool Contracts (0-byte system-prompt invasion) and Plane-3 Guards (pre-call hygiene, duplicate-write/payment guards, 0-LLM instant read chaining, and explicit human write approval gates).
 
 ## Installation
@@ -12,7 +12,7 @@ Official Python SDK, CLI, and MCP server for **Pawly** — Agent System 1 powere
 pip install pawly
 ```
 
-Authenticate once with Pawly Cloud (500 free Task Runs/month, no credit card required):
+Authenticate once with Pawly Cloud (50,000 free Action Credits/month, no credit card required):
 
 ```bash
 pawly login

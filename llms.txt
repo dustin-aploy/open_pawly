@@ -1,7 +1,7 @@
 # Pawly v0.8.1 — AI Coding Reference (`llms.txt`)
 
 > Official Python SDK, CLI, and MCP server for Pawly (Agent System 1 powered by Core AWM).
-> Zero external dependencies · Python 3.10+ · Cloud Brain, Local Hands (handler code and credentials never leave the user's machine).
+> Zero external dependencies · Python 3.10+ · Cloud AWM · Zero Source Upload (your agent's handler code and credentials stay in your environment).
 
 ## Install & Auth
 
